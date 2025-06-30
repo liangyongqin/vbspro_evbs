@@ -1,0 +1,177 @@
+/* dds-xtypes_discovery.idl */
+ 
+// The types in this file shall be serialized with XCDR encoding version 1 
+module DDS {    
+    @extensibility(APPENDABLE) @nested    
+    struct BuiltinTopicKey_t {        
+        octet value[16];    
+    };
+ 
+    @extensibility(FINAL) @nested    
+    struct Duration_t {        
+        long sec;        unsigned long nanosec;    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct DeadlineQosPolicy {        
+        Duration_t period;    
+    };
+ 
+    enum DurabilityQosPolicyKind {        
+        VOLATILE_DURABILITY_QOS,
+        TRANSIENT_LOCAL_DURABILITY_QOS,        
+        TRANSIENT_DURABILITY_QOS,        
+        PERSISTENT_DURABILITY_QOS    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct DurabilityQosPolicy {        
+        DurabilityQosPolicyKind kind;    
+    };
+ 
+    enum HistoryQosPolicyKind {        
+        KEEP_LAST_HISTORY_QOS,        
+        KEEP_ALL_HISTORY_QOS    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct HistoryQosPolicy {        
+        HistoryQosPolicyKind kind;        
+        long depth;    
+    };
+
+    @extensibility(APPENDABLE) @nested    
+    struct LifespanQosPolicy {        
+        Duration_t duration;    
+    };
+ 
+    enum LivelinessQosPolicyKind {        
+        AUTOMATIC_LIVELINESS_QOS,        
+        MANUAL_BY_PARTICIPANT_LIVELINESS_QOS,        
+        MANUAL_BY_TOPIC_LIVELINESS_QOS    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct LivelinessQosPolicy {        
+        LivelinessQosPolicyKind kind;        
+        Duration_t lease_duration;    
+    };
+ 
+    enum OwnershipQosPolicyKind {        
+        SHARED_OWNERSHIP_QOS,        
+        EXCLUSIVE_OWNERSHIP_QOS    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct OwnershipQosPolicy {        
+        OwnershipQosPolicyKind kind;    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct OwnershipStrengthQosPolicy {        
+        long value;    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct PartitionQosPolicy {        
+        StringSeq name;    
+    };
+ 
+    enum ReliabilityQosPolicyKind {        
+        BEST_EFFORT_RELIABILITY_QOS,        
+        RELIABLE_RELIABILITY_QOS    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct ReliabilityQosPolicy {        
+        ReliabilityQosPolicyKind kind;        
+        Duration_t max_blocking_time;    
+    };
+ 
+    @extensibility(APPENDABLE) @nested    
+    struct ResourceLimitsQosPolicy {        
+        long max_samples;        
+        long max_instances;        
+        long max_samples_per_instance;    
+    };
+
+    @extensibility(MUTABLE)    
+    struct ParticipantBuiltinTopicData {        
+        @id(0x0050) @key BuiltinTopicKey_t key;         
+    };
+ 
+    @extensibility(MUTABLE)    
+    struct TopicBuiltinTopicData {        
+        @id(0x005A) @key BuiltinTopicKey_t key;        
+        @id(0x0005)      ObjectName name;        
+        @id(0x0007)      ObjectName type_name;        
+        @id(0x0069) @optional TypeIdV1 type_id; // XTYPES 1.1        
+        @id(0x0072) @optional TypeObjectV1 type; // XTYPES 1.1        
+        @id(0x0075) @optional XTypes::TypeInformation type_information;        
+                                                       // XTYPES 1.2        
+        @id(0x001D)      DurabilityQosPolicy durability;        
+        @id(0x0023)      DeadlineQosPolicy deadline;        
+        @id(0x001B)      LivelinessQosPolicy liveliness;        
+        @id(0x001A)      ReliabilityQosPolicy reliability;        
+        @id(0x002B)      LifespanQosPolicy lifespan;               
+        @id(0x0040)      HistoryQosPolicy history;        
+        @id(0x0041)      ResourceLimitsQosPolicy resource_limits;        
+        @id(0x001F)      OwnershipQosPolicy ownership;        
+    };
+ 
+    @extensibility(MUTABLE)    struct TopicQos {        
+        // ...        
+    };
+ 
+    @extensibility(MUTABLE)    
+    struct PublicationBuiltinTopicData {        
+        @id(0x005A) @key BuiltinTopicKey_t key;        
+        @id(0x0050)      BuiltinTopicKey_t participant_key;        
+        @id(0x0005)      ObjectName topic_name;        
+        @id(0x0007)      ObjectName type_name;        
+        @id(0x0069) @optional TypeIdV1 type_id;  // XTYPES 1.1        
+        @id(0x0072) @optional TypeObjectV1 type; // XTYPES 1.1        
+        @id(0x0075) @optional XTypes::TypeInformation type_information;                                                                        
+        // XTYPES 1.2        
+        @id(0x001D)      DurabilityQosPolicy durability;         
+        @id(0x0023)      DeadlineQosPolicy deadline;        
+        @id(0x001B)      LivelinessQosPolicy liveliness;        
+        @id(0x001A)      ReliabilityQosPolicy reliability;        
+        @id(0x002B)      LifespanQosPolicy lifespan;        
+        @id(0x001F)      OwnershipQosPolicy ownership;        
+        @id(0x0006)      OwnershipStrengthQosPolicy ownership_strength;        
+        @id(0x0029)      PartitionQosPolicy partition;          
+ 
+    };
+ 
+    @extensibility(MUTABLE)    
+    struct DataWriterQos {        
+        // ...  
+    };
+ 
+    @extensibility(MUTABLE)    
+    struct SubscriptionBuiltinTopicData {        
+        @id(0x005A) @key BuiltinTopicKey_t key;        
+        @id(0x0050)      BuiltinTopicKey_t participant_key;
+        @id(0x0005)      ObjectName topic_name;        
+        @id(0x0007)      ObjectName type_name;       
+        @id(0x0069) @optional TypeIdV1 type_id; // XTYPES 1.1        
+        @id(0x0072) @optional TypeObjectV1 type; // XTYPES 1.1        
+        @id(0x0075) @optional XTypes::TypeInformation type_information;                                                       
+        // XTYPES 1.2        
+        @id(0x001D)      DurabilityQosPolicy durability;        
+        @id(0x0023)      DeadlineQosPolicy deadline;        
+        @id(0x001B)      LivelinessQosPolicy liveliness;        
+        @id(0x001A)      ReliabilityQosPolicy reliability;        
+        @id(0x001F)      OwnershipQosPolicy ownership;          
+        @id(0x0004)      TimeBasedFilterQosPolicy time_based_filter;         
+        @id(0x0029)      PartitionQosPolicy partition;        
+    };
+ 
+    @extensibility(MUTABLE)    
+    struct DataReaderQos {        
+        // ...        
+
+    }; 
+};  // end module DDS
+ 

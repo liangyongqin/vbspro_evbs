@@ -1,0 +1,15 @@
+// @file config.h.in
+// @brief
+//
+// @copyright 2023 Lixiang Limited
+
+
+#ifndef _XMLPARSER_CONFIG_H_
+#define _XMLPARSER_CONFIG_H_
+
+// Endianness defines
+#ifndef EDDS_IS_BIG_ENDIAN_TARGET
+#define EDDS_IS_BIG_ENDIAN_TARGET @EDDS_IS_BIG_ENDIAN_TARGET@
+#endif /* ifndef EDDS_IS_BIG_ENDIAN_TARGET */
+
+#endif // _ERTPS_CONFIG_H_

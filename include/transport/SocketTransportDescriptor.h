@@ -1,0 +1,89 @@
+// Copyright 2016 Proyectos y Sistemas de Mantenimiento SL (eProsima).
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+// ------------------------------------------------------------------
+// Modification history:
+// feature: Unified Transport Abstraction Layer Unified Transport Abstraction Layer
+// feature: support multiple sending based on topic
+// ------------------------------------------------------------------
+
+#ifndef INCLUDE_VBS_TRANSPORT_SOCKETTRANSPORTDESCRIPTOR_H_
+#define INCLUDE_VBS_TRANSPORT_SOCKETTRANSPORTDESCRIPTOR_H_
+
+#include <transport/TransportDescriptorInterface.h>
+
+#include <cstdint>
+#include <vector>
+#include <string>
+#include <deps/common/Types.h>
+
+namespace vbs {
+namespace transport {
+
+//! Default time to live (TTL)
+constexpr uint8_t s_defaultTTL = 1U;
+
+/**
+ * Virtual base class for the data type used to define configuration of transports using sockets.
+ *
+ * - \c sendBufferSize: size of the sending buffer of the socket (in octets).
+ *
+ * - \c receiveBufferSize: size of the receiving buffer of the socket (in octets).
+ *
+ * - \c interfaceWhiteList: list of allowed interfaces.
+ *
+ * - \c TTL: time to live, in number of hops.
+ *
+ * @ingroup RTPS_MODULE
+ * */
+struct SocketTransportDescriptor : public TransportDescriptorInterface {
+    //! Constructor
+    SocketTransportDescriptor(uint32_t maximumMessageSize, uint32_t maximumInitialPeersRange)
+        : TransportDescriptorInterface(maximumMessageSize, maximumInitialPeersRange),
+          sendBufferSize(0U),
+          receiveBufferSize(0U),
+          TTL(s_defaultTTL) {}
+
+    //! Copy constructor
+    SocketTransportDescriptor(const SocketTransportDescriptor& t) = default;
+
+    //! Copy assignment
+    SocketTransportDescriptor& operator=(const SocketTransportDescriptor& t) = default;
+
+    //! Destructor
+    virtual ~SocketTransportDescriptor() = default;
+
+    uint32_t min_send_buffer_size() const override { return sendBufferSize; }
+
+    //! Comparison operator
+    bool operator==(const SocketTransportDescriptor& t) const {
+        return ((this->sendBufferSize == t.min_send_buffer_size()) &&
+                (this->receiveBufferSize == t.receiveBufferSize) &&
+                (this->interfaceWhiteList == t.interfaceWhiteList) && (this->TTL == t.TTL) &&
+                (TransportDescriptorInterface::operator==(t)));
+    }
+
+    //! Length of the send buffer.
+    uint32_t sendBufferSize;
+    //! Length of the receive buffer.
+    uint32_t receiveBufferSize;
+    //! Allowed interfaces in an IP string format.
+    std::vector<vbsutil::xmlparser::WhiteListAddr> interfaceWhiteList;
+    //! Specified time to live (8bit - 255 max TTL)
+    uint8_t TTL;
+};
+
+}  // namespace transport
+}  // namespace vbs
+
+#endif  // INCLUDE_VBS_TRANSPORT_SOCKETTRANSPORTDESCRIPTOR_H_

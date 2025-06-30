@@ -1,0 +1,98 @@
+// @file config.h.in
+// @brief
+//
+// @copyright 2023 Lixiang Limited
+
+
+#ifndef _ERTPS_CONFIG_H_
+#define _ERTPS_CONFIG_H_
+
+#define ERTPS_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define ERTPS_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define ERTPS_VERSION_MICRO @PROJECT_VERSION_PATCH@
+#define ERTPS_VERSION_STR "@PROJECT_VERSION@"
+
+#define GEN_API_VER 1
+
+// C++20 support defines
+#ifndef HAVE_CXX20
+#define HAVE_CXX20 @HAVE_CXX20@
+#endif /* ifndef HAVE_CXX20 */
+
+// C++17 support defines
+#ifndef HAVE_CXX17
+#define HAVE_CXX17 @HAVE_CXX17@
+#endif /* ifndef HAVE_CXX17 */
+
+// C++14 support defines
+#ifndef HAVE_CXX14
+#define HAVE_CXX14 @HAVE_CXX14@
+#endif /* ifndef HAVE_CXX14 */
+
+// C++1Y support defines
+#ifndef HAVE_CXX1Y
+#define HAVE_CXX1Y @HAVE_CXX1Y@
+#endif /* ifndef HAVE_CXX1Y */
+
+// C++11 support defines
+#ifndef HAVE_CXX11
+#define HAVE_CXX11 @HAVE_CXX11@
+#endif /* ifndef HAVE_CXX11 */
+
+// Endianness defines
+#ifndef EDDS_IS_BIG_ENDIAN_TARGET
+#define EDDS_IS_BIG_ENDIAN_TARGET @EDDS_IS_BIG_ENDIAN_TARGET@
+#endif /* ifndef EDDS_IS_BIG_ENDIAN_TARGET */
+
+// Security
+#ifndef HAVE_SECURITY
+#define HAVE_SECURITY @HAVE_SECURITY@
+#endif /* ifndef HAVE_SECURITY */
+
+//Sqlite3 support
+#ifndef HAVE_SQLITE3
+#define HAVE_SQLITE3 @HAVE_SQLITE3@
+#endif /* ifndef HAVE_SQLITE3 */
+
+// TLS support
+#ifndef TLS_FOUND
+#define TLS_FOUND @TLS_FOUND@
+#endif /* ifndef TLS_FOUND */
+
+// Strict real-time
+#ifndef HAVE_STRICT_REALTIME
+#define HAVE_STRICT_REALTIME @HAVE_STRICT_REALTIME@
+#endif /* ifndef HAVE_STRICT_REALTIME */
+
+/* Log Macros */
+
+// Log Info
+#cmakedefine EDDS_ENFORCE_LOG_INFO
+#ifndef HAVE_LOG_NO_INFO
+#define HAVE_LOG_NO_INFO @HAVE_LOG_NO_INFO@
+#endif /* ifndef HAVE_LOG_NO_INFO */
+
+// Log Warning
+#ifndef HAVE_LOG_NO_WARNING
+#define HAVE_LOG_NO_WARNING @HAVE_LOG_NO_WARNING@
+#endif /* ifndef HAVE_LOG_NO_WARNING */
+
+// Log Error
+#ifndef HAVE_LOG_NO_ERROR
+#define HAVE_LOG_NO_ERROR @HAVE_LOG_NO_ERROR@
+#endif /* ifndef HAVE_LOG_NO_ERROR */
+
+#ifdef ANDROID
+
+#define EDDS_TODO_BEFORE(major, minor, msg)
+
+#else
+
+#define EDDS_TODO_BEFORE(major, minor, msg)                                          \
+    static_assert((ERTPS_VERSION_MAJOR < major) ||                                   \
+            (ERTPS_VERSION_MAJOR == major && ERTPS_VERSION_MINOR < minor),  \
+            "TODO before version " #major "." #minor " : " #msg);
+
+#endif // ANDROID
+
+#endif // _ERTPS_CONFIG_H_

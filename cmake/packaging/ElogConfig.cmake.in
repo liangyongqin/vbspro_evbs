@@ -1,0 +1,28 @@
+# @file Config.cmake.in
+# @brief
+#
+# @copyright 2023 Lixiang Limited
+
+set(@VBSLOG@_VERSION @PROJECT_VERSION@)
+
+@PACKAGE_INIT@
+
+@ERTPS_PACKAGE_OPT_BIN_DIR_CONDITION@
+    set_and_check(@VBSLOG@_BIN_DIR "@PACKAGE_BIN_INSTALL_DIR@")
+endif()
+set_and_check(@VBSLOG@_INCLUDE_DIR "@PACKAGE_INCLUDE_INSTALL_DIR@")
+set_and_check(@VBSLOG@_LIB_DIR "@PACKAGE_LIB_INSTALL_DIR@")
+
+if(EDDS_STATIC)
+    @ERTPS_INSTALLER_OPT_DEPS@
+    @ERTPS_PACKAGE_WIN32_OPT_DEPS@
+    include(${CMAKE_CURRENT_LIST_DIR}/@VBSLOG@-static-targets.cmake)
+else()
+    include(${CMAKE_CURRENT_LIST_DIR}/@VBSLOG@-dynamic-targets.cmake OPTIONAL RESULT_VARIABLE DYNAMIC_TARGET_FILE)
+    # fallback to static linking if dynamic target is missing
+    if( NOT DYNAMIC_TARGET_FILE )
+        @ERTPS_INSTALLER_OPT_DEPS@
+        @ERTPS_PACKAGE_WIN32_OPT_DEPS@
+        include(${CMAKE_CURRENT_LIST_DIR}/@VBSLOG@-static-targets.cmake)
+    endif()
+endif()
