@@ -165,7 +165,7 @@ endif()
 
 # Define public headers
 configure_file(${PROJECT_SOURCE_DIR}/../utils/include/config.h.in
-    ${PROJECT_BINARY_DIR}/../utils/include/config.h
+    ${PROJECT_BINARY_DIR}/../utils/include/utils/config.h
     @ONLY
     CONFIGURE_DEPENDS)
 
@@ -362,11 +362,6 @@ install(FILES ${PROJECT_BINARY_DIR}/include/${PROJECT_NAME}/config.h
     )
 
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/../utils/include/
-    DESTINATION ${INCLUDE_INSTALL_DIR}/
-    COMPONENT headers
-    )
-
-install(FILES ${PROJECT_BINARY_DIR}/../utils/include/config.h
     DESTINATION ${INCLUDE_INSTALL_DIR}/
     COMPONENT headers
     )

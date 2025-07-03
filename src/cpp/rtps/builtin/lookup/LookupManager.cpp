@@ -358,8 +358,9 @@ bool LookupManager::create_endpoints() {
 
     // Built-in history attributes.
     HistoryAttributes hatt;
-    hatt.initialReservedCaches = 20;
+    hatt.initialReservedCaches = 0;
     hatt.maximumReservedCaches = 1000;
+    hatt.memoryPolicy = DYNAMIC_REUSABLE_MEMORY_MODE;
     hatt.payloadMaxSize = TYPELOOKUP_DATA_MAX_SIZE;
 
     WriterAttributes watt;

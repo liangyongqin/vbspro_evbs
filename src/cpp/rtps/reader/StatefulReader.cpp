@@ -97,6 +97,7 @@ void usdt_in_stateful_reader(const CacheChange_t* a_change, const std::string& t
                                                    src_ip,  dst_ip,    mask_len,    vbsutil::tracepoint::ROLE_SUB};
 
         unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
+        FOLLY_SDT_WITH_SEMAPHORE4(ertps, ertps_ful_reader_udp_recv, usdt_msg_addr, topic_name.c_str(), serialized_data, data_size);
     } else {
         logDebug(RTPS_READER, "Trace point status is NOT_OPEN");
     }

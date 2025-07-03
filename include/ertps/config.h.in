@@ -49,6 +49,11 @@
 #define HAVE_SECURITY @HAVE_SECURITY@
 #endif /* ifndef HAVE_SECURITY */
 
+// Vbsauth
+#ifndef VBSAUTH
+#define VBSAUTH @VBSAUTH@
+#endif /* ifndef VBSAUTH */
+
 //Sqlite3 support
 #ifndef HAVE_SQLITE3
 #define HAVE_SQLITE3 @HAVE_SQLITE3@

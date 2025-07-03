@@ -586,7 +586,7 @@ bool SecurityManager::discovered_participant(const ParticipantProxyData& partici
                 std::unique_ptr<DiscoveredParticipantInfo> tmp;
                 std::lock_guard<vbs::shared_mutex> _(mutex_);
                 {
-                    auto it = discovered_participants_.find(participant_data.m_guid);
+                    auto it = discovered_participants_.find(remote_participant_data.m_guid);
                     if (it != discovered_participants_.end()) {
                         tmp = std::move(it->second);
                     }
@@ -1303,6 +1303,7 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
                                             c_EntityId_RTPSParticipant);
         DiscoveredParticipantInfo::AuthUniquePtr remote_participant_info;
         const ParticipantProxyData* participant_data = nullptr;
+        ParticipantProxyData pdata;
 
         {
             vbs::shared_lock<vbs::shared_mutex> _(mutex_);
@@ -1310,7 +1311,8 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
             auto dp_it = discovered_participants_.find(remote_participant_key);
             if (dp_it != discovered_participants_.end()) {
                 remote_participant_info = dp_it->second->get_auth();
-                participant_data = &(dp_it->second->participant_data());
+                pdata = dp_it->second->participant_data();
+                participant_data = &pdata;
             }
         }
 
@@ -3469,11 +3471,12 @@ void SecurityManager::notify_participant_authorized(const ParticipantProxyData& 
     logInfo(SECURITY, "Participant " << participant_data.m_guid << " authenticated");
 
     // Inform user about authenticated remote participant.
-    if (participant_->getListener() != nullptr) {
+    vbs::common::ParticipantListener* listener = participant_->getListener();
+    if (listener != nullptr) {
         vbs::ParticipantAuthenticationInfo info;
         info.status = vbs::ParticipantAuthenticationInfo::AUTHORIZED_PARTICIPANT;
         info.guid = participant_data.m_guid;
-        participant_->getListener()->onParticipantAuthentication(
+        listener->onParticipantAuthentication(
             dynamic_cast<vbs::dispatcher::SubstrateParticipant*>(participant_->getUserRTPSParticipant()),
             std::move(info));
     }
@@ -3621,11 +3624,12 @@ void SecurityManager::on_validation_failed(const ParticipantProxyData& participa
     logDebug(SECURITY, "Authentication failed for participant " << participant_data.m_guid);
 
     // Inform user about authenticated remote participant.
-    if (participant_->getListener() != nullptr) {
+    vbs::common::ParticipantListener* listener = participant_->getListener();
+    if (listener != nullptr) {
         vbs::ParticipantAuthenticationInfo info;
         info.status = vbs::ParticipantAuthenticationInfo::UNAUTHORIZED_PARTICIPANT;
         info.guid = participant_data.m_guid;
-        participant_->getListener()->onParticipantAuthentication(
+        listener->onParticipantAuthentication(
             dynamic_cast<vbs::dispatcher::SubstrateParticipant*>(participant_->getUserRTPSParticipant()),
             std::move(info));
     }
@@ -3794,7 +3798,7 @@ bool SecurityManager::checkAuthToken(const GUID_t& fromGUID, const GUID_t& toGUI
 }
 
 void SecurityManager::removeRemoteAuthToken(const GUID_t& to_remove) const {
-    std::lock_guard<vbs::shared_mutex> _(mutex_);
+    std::lock_guard<vbs::shared_mutex> _(remote_token_mtx_);
     remote_auth_tokens_.erase(to_remove.guidPrefix);
 }
 

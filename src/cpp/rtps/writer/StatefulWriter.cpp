@@ -123,6 +123,8 @@ void usdt_in_stateful_writer(CacheChange_t* change, const std::string& topic_nam
                             seq_num, timestamp, vbs_version, domain_id,
                             src_ip,  dst_ip,    mask_len,    vbsutil::tracepoint::ROLE_PUB};
                         unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
+                        FOLLY_SDT_WITH_SEMAPHORE4(ertps, ertps_ful_writer_udp_send, usdt_msg_addr, topic_name.c_str(),
+                                      serialized_data, data_size);
                     }
                 }
             }
@@ -1694,7 +1696,7 @@ void StatefulWriter::send_heartbeat_nts_(size_t number_of_readers, RTPSMessageGr
 
     SequenceNumber_t firstSeq = get_seq_num_min();
 
-    if (reader != nullptr && !m_guid.is_builtin()) {
+    if (reader != nullptr && !m_guid.is_builtin() && firstSeq != c_SequenceNumber_Unknown) {
         firstSeq = reader->changes_low_mark() + 1;
     }
 

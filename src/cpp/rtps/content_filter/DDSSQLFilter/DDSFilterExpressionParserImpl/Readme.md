@@ -1,4 +1,4 @@
-## Internal support classes for DataReaderImpl
+# Internal support classes for DataReaderImpl
 
 This folder contains the declaration of several internal support classes to improve
 maintenance and readability of DDSFilterExpressionParser.hpp.

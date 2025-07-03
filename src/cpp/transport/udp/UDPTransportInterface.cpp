@@ -99,6 +99,7 @@ void usdt_in_udp_transport(unsigned char* send_buffer, uint32_t send_buffer_size
                                                        src_ip,  dst_ip,    mask_len,    vbsutil::tracepoint::ROLE_PUB};
             unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
             unsigned char* addr = reinterpret_cast<unsigned char*>(send_buffer + offset);
+            FOLLY_SDT_WITH_SEMAPHORE4(trans, trans_interface, usdt_msg_addr, topic_name.c_str(), addr, length);
         }
     }
 }

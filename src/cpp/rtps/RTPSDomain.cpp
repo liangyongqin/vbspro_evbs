@@ -129,7 +129,7 @@ RTPSParticipant* RTPSDomain::createParticipant(uint32_t domain_id, bool enabled,
             ID = static_cast<uint32_t>(PParam.participantID);
             if (m_RTPSParticipantIDs.insert(ID).second == false) {
                 elogError(RTPS_PARTICIPANT, RetCode_t::RETCODE_PRECONDITION_NOT_MET,
-                          "RTPSParticipant with the same ID already exists");
+                          "RTPSParticipant with the same ID already exists, id " << PParam.participantID);
                 return nullptr;
             }
         }

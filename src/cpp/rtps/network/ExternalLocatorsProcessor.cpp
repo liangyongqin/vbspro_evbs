@@ -58,6 +58,9 @@ static void get_mask_and_cost(const Locator& locator, uint8_t& mask, uint8_t& co
             mask = 128U;
             break;
 
+        case LOCATOR_KIND_UDS:
+            break;
+
         default:
             assert(false && "Unexpected locator kind");
             break;

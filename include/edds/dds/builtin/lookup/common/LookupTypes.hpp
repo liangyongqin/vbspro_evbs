@@ -31,6 +31,7 @@
 #include <edds/dds/core/policy/QosPolicies.hpp>
 #include <edds/rtps/common/LocatorSelectorEntry.hpp>
 #include <elog/statistics/Statistics.hpp>
+#include <typeinfo>
 
 namespace evbs {
 namespace edds {
@@ -533,7 +534,8 @@ class Lookup_TypeSupport /*: public TypeSupport*/ {
             // Serialize encapsulation
             (void)ser.serialize_encapsulation();
             type->serialize(ser);  // Serialize the object:
-        } catch (vbsutil::ecdr::exception::Exception& /*exception*/) {
+        } catch (vbsutil::ecdr::exception::Exception& e) {
+            elogWarning(STATISTIC_LOOKUP, typeid(Type).name() << " serialize fail:" << e.what());
             return false;
         }
 
@@ -553,8 +555,9 @@ class Lookup_TypeSupport /*: public TypeSupport*/ {
             (void)deser.read_encapsulation();
             payload->encapsulation = deser.endianness() == vbsutil::ecdr::Cdr::BIG_ENDIANNESS ? CDR_BE : CDR_LE;
             p_type->deserialize(deser);  // Deserialize the object:
-        } catch (vbsutil::ecdr::exception::Exception& /*exception*/) {
-            return false;
+        } catch (vbsutil::ecdr::exception::Exception& e) {
+            elogWarning(STATISTIC_LOOKUP, typeid(Type).name() << " deserialize fail:" << e.what());
+            return true;
         }
 
         return true;
