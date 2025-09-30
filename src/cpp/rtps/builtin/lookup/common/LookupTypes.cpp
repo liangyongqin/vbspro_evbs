@@ -102,8 +102,8 @@ size_t Lookup_remoteConfig_Req::getCdrSerializedSize(const Lookup_remoteConfig_R
 
     current_alignment += 4 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);
 
-    current_alignment += vbsutil::ecdr::Cdr::alignment(current_alignment, 4) + data.param_name.size() + 1;
-    current_alignment += vbsutil::ecdr::Cdr::alignment(current_alignment, 4) + data.host_name.size() + 1;
+    current_alignment += 4 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4) + data.param_name.size() + 1;
+    current_alignment += 4 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4) + data.host_name.size() + 1;
 
     return current_alignment - initial_alignment;
 }
@@ -125,39 +125,42 @@ size_t ProxyInfo::getCdrSerializedSize(const ProxyInfo& data, size_t current_ali
 
     current_alignment += 1 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // type
     current_alignment += 1 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // alive
-    current_alignment += 8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // start time
+    current_alignment += 8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 8U);  // start time
 
     if (data.type == STATICTIC_ENTITY_WRITER) {
         // writer proxy.
         current_alignment += 4 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // last heartbeart count
         current_alignment +=
             24 + vbsutil::ecdr::Cdr::alignment(current_alignment,
-                                               4U);  // last notified, available_changes_max, max_sequence_number
+                                               8U);  // last notified, available_changes_max, max_sequence_number
         current_alignment +=
             1 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // writer_proxy_locators_entry.enabled
         current_alignment +=
-            12 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // writer_proxy_locators_entry.remote_guid
+            16 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // writer_proxy_locators_entry.remote_guid
         current_alignment +=
-            (data.writer_proxy_locators_entry.unicast.size() + data.writer_proxy_locators_entry.multicast.size()) * 24;
+            8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U) +
+            (data.writer_proxy_locators_entry.unicast.size() + data.writer_proxy_locators_entry.multicast.size()) * 28;
     } else {
         // reader proxy
         current_alignment +=
-            8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // last acknack count, last nackfrag_count
-        current_alignment += 8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // changes_low_mark
+            8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 8U);  // last acknack count, last nackfrag_count
+        current_alignment += 8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 8U);  // changes_low_mark
         current_alignment +=
             1 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // reader_proxy_general_locator_entry.enabled
-        current_alignment += 12 + vbsutil::ecdr::Cdr::alignment(current_alignment,
+        current_alignment += 16 + vbsutil::ecdr::Cdr::alignment(current_alignment,
                                                                 4U);  // reader_proxy_general_locator_entry.remote_guid
-        current_alignment += (data.reader_proxy_general_locator_entry.unicast.size() +
+        current_alignment += 8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U) +
+                             (data.reader_proxy_general_locator_entry.unicast.size() +
                               data.reader_proxy_general_locator_entry.multicast.size()) *
-                             24;
+                                 28;
         current_alignment +=
             1 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // reader_proxy_async_locator_entry.enabled
         current_alignment +=
-            12 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // reader_proxy_async_locator_entry.remote_guid
-        current_alignment += (data.reader_proxy_async_locator_entry.unicast.size() +
+            16 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);  // reader_proxy_async_locator_entry.remote_guid
+        current_alignment += 8 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U) +
+                             (data.reader_proxy_async_locator_entry.unicast.size() +
                               data.reader_proxy_async_locator_entry.multicast.size()) *
-                             24;
+                                 28;
     }
     return current_alignment - initial_alignment;
 }
@@ -861,6 +864,7 @@ Lookup_Call::Lookup_Call(const Lookup_Call& x) {
             break;
         case Statistic_getMsgBrief_Hash:
         case Statistic_remoteConfig_Hash:
+        case Statistic_getDServerInfo_Hash:
             m_remoteConfig = x.m_remoteConfig;
             break;
         default:
@@ -891,6 +895,7 @@ Lookup_Call& Lookup_Call::operator=(const Lookup_Call& x) {
             break;
         case Statistic_getMsgBrief_Hash:
         case Statistic_remoteConfig_Hash:
+        case Statistic_getDServerInfo_Hash:
             m_remoteConfig = x.m_remoteConfig;
             break;
         default:
@@ -940,6 +945,7 @@ const Lookup_remoteConfig_Req& Lookup_Call::remoteConfig() const {
     switch (m__d) {
         case Statistic_getMsgBrief_Hash:
         case Statistic_remoteConfig_Hash:
+        case Statistic_getDServerInfo_Hash:
             b = true;
             break;
         default:
@@ -1035,6 +1041,8 @@ size_t Lookup_Call::getCdrSerializedSize(const Lookup_Call& data, size_t current
                 Statistic_getInfoByGuid_Req::getCdrSerializedSize(data.getGuidInfo(), current_alignment);
             break;
         case Statistic_getMsgBrief_Hash:
+        case Statistic_remoteConfig_Hash:
+        case Statistic_getDServerInfo_Hash:
             current_alignment += Lookup_remoteConfig_Req::getCdrSerializedSize(data.remoteConfig(), current_alignment);
             break;
         case Lookup_getTypeInfo_Hash:
@@ -1077,6 +1085,7 @@ void Lookup_Call::serialize(vbsutil::ecdr::Cdr& scdr) const {
             break;
         case Statistic_getMsgBrief_Hash:
         case Statistic_remoteConfig_Hash:
+        case Statistic_getDServerInfo_Hash:
             scdr << m_remoteConfig;
             break;
         default:
@@ -1107,6 +1116,7 @@ void Lookup_Call::deserialize(vbsutil::ecdr::Cdr& dcdr) {
             break;
         case Statistic_getMsgBrief_Hash:
         case Statistic_remoteConfig_Hash:
+        case Statistic_getDServerInfo_Hash:
             dcdr >> m_remoteConfig;
             break;
         default:
@@ -1151,6 +1161,9 @@ Lookup_Return::Lookup_Return(const Lookup_Return& x) {
         case Statistic_remoteConfig_Hash:
             m_remoteConfig = x.m_remoteConfig;
             break;
+        case Statistic_getDServerInfo_Hash:
+            m_dserverInfo = x.m_dserverInfo;
+            break;
         default:
             break;
     }
@@ -1186,6 +1199,9 @@ Lookup_Return& Lookup_Return::operator=(const Lookup_Return& x) {
             break;
         case Statistic_remoteConfig_Hash:
             m_remoteConfig = x.m_remoteConfig;
+            break;
+        case Statistic_getDServerInfo_Hash:
+            m_dserverInfo = x.m_dserverInfo;
             break;
         default:
             break;
@@ -1440,6 +1456,28 @@ const Lookup_remoteConfig_Result& Lookup_Return::remoteConfig() const {
     return m_remoteConfig;
 }
 
+void Lookup_Return::dserverInfo(const Lookup_getDServerInfo_Result& _info) {
+    m_dserverInfo = _info;
+    m__d = Statistic_getDServerInfo_Hash;
+}
+
+const Lookup_getDServerInfo_Result& Lookup_Return::dserverInfo() const {
+    bool b = false;
+
+    switch (m__d) {
+        case Statistic_getDServerInfo_Hash:
+            b = true;
+            break;
+        default:
+            break;
+    }
+    if (!b) {
+        throw BadParamException("This member is not been selected");
+    }
+
+    return m_dserverInfo;
+}
+
 size_t Lookup_Return::getCdrSerializedSize(const Lookup_Return& data, size_t current_alignment) {
     size_t initial_alignment = current_alignment;
 
@@ -1485,6 +1523,10 @@ size_t Lookup_Return::getCdrSerializedSize(const Lookup_Return& data, size_t cur
         case Statistic_remoteConfig_Hash:
             current_alignment += 4 + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);
             break;
+        case Statistic_getDServerInfo_Hash:
+            current_alignment +=
+                Lookup_getDServerInfo_Result::getCdrSerializedSize(data.dserverInfo(), current_alignment);
+            break;
         default:
             break;
     }
@@ -1529,6 +1571,9 @@ void Lookup_Return::serialize(vbsutil::ecdr::Cdr& scdr) const {
         case Statistic_remoteConfig_Hash:
             scdr << m_remoteConfig.result_;
             break;
+        case Statistic_getDServerInfo_Hash:
+            scdr << m_dserverInfo.infos_;
+            break;
         default:
             break;
     }
@@ -1571,6 +1616,8 @@ void Lookup_Return::deserialize(vbsutil::ecdr::Cdr& dcdr) {
         case Statistic_remoteConfig_Hash:
             dcdr >> m_remoteConfig.result_;
             break;
+        case Statistic_getDServerInfo_Hash:
+            dcdr >> m_dserverInfo.infos_;
         default:
             break;
     }

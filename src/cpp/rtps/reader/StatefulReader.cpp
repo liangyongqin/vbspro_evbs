@@ -67,6 +67,7 @@ using namespace vbs::common;
 
 #include <StaticTracepoint.h>
 #include <tracepoint/TracePointManager.hpp>
+#include <deps/common/SystemInfo.hpp>
 
 #define SEC(name) __attribute__((section(name), used))
 unsigned short ertps_ertps_ful_reader_udp_recv_semaphore SEC(".probes");
@@ -97,7 +98,8 @@ void usdt_in_stateful_reader(const CacheChange_t* a_change, const std::string& t
                                                    src_ip,  dst_ip,    mask_len,    vbsutil::tracepoint::ROLE_SUB};
 
         unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
-        FOLLY_SDT_WITH_SEMAPHORE4(ertps, ertps_ful_reader_udp_recv, usdt_msg_addr, topic_name.c_str(), serialized_data, data_size);
+        FOLLY_SDT_WITH_SEMAPHORE4(ertps, ertps_ful_reader_udp_recv, usdt_msg_addr, topic_name.c_str(), serialized_data,
+                                  data_size);
     } else {
         logDebug(RTPS_READER, "Trace point status is NOT_OPEN");
     }
@@ -227,16 +229,6 @@ bool StatefulReader::matched_writer_add(WriterProxyData& wdata) {
                     (it->ownership_strength() != wdata.m_qos.m_ownershipStrength.value)) {
                     mp_history->writer_update_its_ownership_strength(it->guid(), wdata.m_qos.m_ownershipStrength.value);
                 }
-                it->update(wdata);
-#ifdef INTRA_PROCESS_ENABLE
-                if (!is_same_process) {
-#else
-                {
-#endif
-                    for (const Locator_t& locator : it->remote_locators_shrinked()) {
-                        getRTPSParticipant()->createSenderResources(locator);
-                    }
-                }
 
                 if (nullptr != listener) {
                     // call the listener without the lock taken
@@ -248,9 +240,15 @@ bool StatefulReader::matched_writer_add(WriterProxyData& wdata) {
                     winfo.typeName(wdata.typeName());
                     winfo.topicKind(wdata.topicKind());
                     winfo.reliabilityKind(ReliabilityKind_t::RELIABLE);
+                    winfo.host_id(wdata.get_host_id());
+                    winfo.process_id(wdata.get_pid());
+
                     //没有持有锁
+                    uint16_t local_host_id = m_guid.guidPrefix.is_guid_static() ? vbs::SystemInfo::instance().host_id()
+                                                                                : m_guid.guidPrefix.get_host_id();
                     for (auto loc : wdata.remote_locators().unicast) {
-                        if (loc.kind == LOCATOR_KIND_DSF && m_guid.is_on_same_host_as(wdata.guid())) {
+                        if (loc.kind == LOCATOR_KIND_DSF &&
+                            m_guid.is_on_same_host_as(local_host_id, wdata.guid(), wdata.get_host_id())) {
                             winfo.set_locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_DSF);
                             winfo.locator(loc);
                             break;
@@ -261,11 +259,30 @@ bool StatefulReader::matched_writer_add(WriterProxyData& wdata) {
                         }
                     }
 
+                    listener->on_writer_discovery(WRITER_DISCOVERY_STATUS::CHANGED_QOS_WRITER, wdata.guid(), &winfo);
+                    // Consistent with the writer filtering rules, prevent the creation of multiple senderResource reply ack
+                    if (!winfo.get_matched_status() &&
+                        ((!wdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP) &&
+                          winfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP)) ||
+                         (!wdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS) &&
+                          winfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS)))) {
+                        FilterWriterLocators(wdata, it);
+                    }
+                    it->update(wdata);
+#ifdef INTRA_PROCESS_ENABLE
+                    if (!is_same_process) {
+#else
+                    {
+#endif
+                        for (const Locator_t& locator : it->remote_locators_shrinked()) {
+                            getRTPSParticipant()->createSenderResources(locator);
+                        }
+                    }
+
                     if (!this->m_guid.is_builtin()) {
                         elogInfo(RTPS_READER, "Remote writer locator when CHANGED_QOS_WRITER: "
                                                   << wdata.remote_locators() << " guid: " << wdata.guid());
                     }
-                    listener->on_writer_discovery(WRITER_DISCOVERY_STATUS::CHANGED_QOS_WRITER, wdata.guid(), &winfo);
                 }
                 (void)wp;
                 return false;
@@ -342,6 +359,9 @@ bool StatefulReader::matched_writer_add(WriterProxyData& wdata) {
         winfo.topicName(wdata.topicName());
         winfo.typeName(wdata.typeName());
         winfo.topicKind(wdata.topicKind());
+        winfo.host_id(wdata.get_host_id());
+        winfo.process_id(wdata.get_pid());
+
         if (wdata.m_qos.m_reliability.kind == ReliabilityQosPolicyKind::BEST_EFFORT_RELIABILITY_QOS) {
             winfo.reliabilityKind(ReliabilityKind_t::BEST_EFFORT);
         } else {
@@ -361,23 +381,18 @@ bool StatefulReader::matched_writer_add(WriterProxyData& wdata) {
         //没有持有锁
         listener->on_writer_discovery(WRITER_DISCOVERY_STATUS::DISCOVERED_WRITER, wdata.guid(), &winfo);
 
-        //补充转换和过滤udp locator
-        if (!wdata.is_filtered() && winfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP)) {
-            LocatorList tmp_unicast;
-            for (auto loc : wdata.remote_locators().unicast) {
-                Locator_t temp_locator;
-                if (mp_RTPSParticipant->network_factory()->transform_remote_locator(
-                        mp_RTPSParticipant->get_transport_name(), loc, temp_locator) &&
-                    mp_RTPSParticipant->is_valid_remote_locator(loc)) {
-                    tmp_unicast.push_back(temp_locator);
-                }
-            }
-            wdata.set_announced_unicast_locators(tmp_unicast);
+        //补充转换和过滤udp 或 uds locator
+        if ((!wdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP) &&
+             winfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP)) ||
+            (!wdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS) &&
+             winfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS))) {
+            FilterWriterLocators(wdata, wp);
             wp->update(wdata);
             for (const Locator_t& locator : wp->remote_locators_shrinked()) {
                 getRTPSParticipant()->createSenderResources(locator);
             }
         }
+
         if (!this->m_guid.is_builtin()) {
             elogInfo(RTPS_READER, "Remote writer locator when DISCOVERED_WRITER: " << wdata.remote_locators()
                                                                                    << " guid: " << wdata.guid());
@@ -1017,9 +1032,9 @@ bool StatefulReader::change_received(CacheChange_t* a_change, WriterProxy* prox,
                 // Only make visible the change if there is not other with bigger sequence number.
                 if (get_last_notified(a_change->writerGUID) < a_change->sequenceNumber ||
                     (listener && listener->isReconstructMsg(this, a_change))) {
-                    Time_t::now(a_change->reader_info.receptionTimestamp);
                     bool update = builtin ? false : true;
                     if (mp_history->received_change(a_change, 0U, update)) {
+                        Time_t::now(a_change->reader_info.receptionTimestamp);
                         // If we use the real a_change->sequenceNumber no DATA(p) with a lower one
                         // will ever be received. That happens because the WriterProxy created when
                         // the listener matches the PDP endpoints is initialized using this
@@ -1035,6 +1050,9 @@ bool StatefulReader::change_received(CacheChange_t* a_change, WriterProxy* prox,
                             mp_mutex.lock();
                             if (notify_single) {
                                 listener->onNewCacheChangeAdded(this, a_change);
+                            }
+                            if (findWriterProxy(guid, &prox) && prox) {
+                                (void)prox->received_change_set(seq);
                             }
                         }
 
@@ -1524,4 +1542,27 @@ bool StatefulReader::send_sync_nts(CDRMessage_t* message, const Locators& locato
                                    const Locators& locators_end) {
 
     return mp_RTPSParticipant->sendSync(message, m_guid, locators_begin, locators_end, this->getSendMulti());
+}
+
+void StatefulReader::FilterWriterLocators(WriterProxyData& wdata, WriterProxy* wp) {
+    LocatorList tmp_unicast;
+    for (auto loc : wdata.remote_locators().unicast) {
+        Locator_t temp_locator;
+        vbs::RemoteEndpointInfo::LocatorType locator_type;
+        if (loc.kind == LOCATOR_KIND_UDS) {
+            locator_type = vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS;
+        } else if (loc.kind == LOCATOR_KIND_UDPv4) {
+            locator_type = vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP;
+        } else if (loc.kind == LOCATOR_KIND_DSF) {
+            tmp_unicast.push_back(loc);
+            continue;
+        }
+        if ((this->m_guid.is_builtin() || mp_RTPSParticipant->registed_user_transport(locator_type)) &&
+            mp_RTPSParticipant->network_factory()->transform_remote_locator(mp_RTPSParticipant->get_transport_name(),
+                                                                            loc, temp_locator) &&
+            mp_RTPSParticipant->is_valid_remote_locator(loc)) {
+            tmp_unicast.push_back(temp_locator);
+        }
+    }
+    wdata.set_announced_unicast_locators(tmp_unicast);
 }

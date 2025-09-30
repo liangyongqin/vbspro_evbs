@@ -56,6 +56,10 @@ class ReaderHistory;
 class WriterHistory;
 class ReaderListener;
 class ITopicPayloadPool;
+
+// Restart timer delay in milliseconds
+#define PDP_RESTART_TIMER_DELAY 5
+
 }  // namespace common
 }  // namespace vbs
 namespace evbs {
@@ -497,6 +501,8 @@ class PDP {
                                     ParticipantDiscoveryInfo::DISCOVERY_STATUS reason, ParticipantListener* listener);
     bool lookup_participant_locators(const GuidPrefix_t& guid_prefix, LocatorList_t& locators);
 
+    virtual void remove_monitored_guid(const GUID_t& partGUID) { (void)partGUID; }
+
  protected:
     //! Pointer to the builtin protocols object.
     BuiltinProtocols* mp_builtin;
@@ -540,7 +546,11 @@ class PDP {
     std::mutex callback_mtx_;
     //! Tell if object is enabled
     std::atomic<bool> enabled_ {false};
-
+    //! startTime mapping table atomic access assurance
+    std::recursive_mutex* startTime_mutex;
+    std::unordered_map<GuidPrefix_t, Time_t> pdata_startTime;
+    //! Record the correspondence between client forwarded by server
+    std::unordered_map<GUID_t, GuidPrefix_t> client_by_server;
     /**
      * Adds an entry to the collection of participant proxy information.
      * May use one of the entries present in the pool.
@@ -606,6 +616,11 @@ class PDP {
      * Restores the `initial_announcements_` configuration to resend the initial announcements again.
      */
     void resend_ininitial_announcements();
+
+    void update_guid_startTime(GuidPrefix_t guidPrefix, Time_t startTime) {
+        std::lock_guard<std::recursive_mutex> lock(*startTime_mutex);
+        pdata_startTime[guidPrefix] = startTime;
+    }
 
  private:
     //! TimedEvent to periodically resend the local RTPSParticipant information.

@@ -19,6 +19,9 @@
 #define OPENSSL_API_COMPAT 10101
 
 #include <iostream>
+#include <openssl/ui.h>
+#include <openssl/engine.h>
+
 #include <elog/Log.hpp>
 #include <security/artifact_providers/Pkcs11Provider.hpp>
 #include <deps/common/SystemInfo.hpp>

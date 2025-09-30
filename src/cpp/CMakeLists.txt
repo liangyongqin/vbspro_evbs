@@ -88,6 +88,7 @@ set(${PROJECT_NAME}_source_files
     ${CMAKE_CURRENT_SOURCE_DIR}/discovery/participant/PDPServer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/discovery/participant/PDPServerListener.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/discovery/participant/PDPServerCompatibleListener.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/discovery/monitoring/MonitorPid.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/discovery/endpoint/EDP.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/discovery/endpoint/EDPSimple.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/discovery/endpoint/EDPSimpleListeners.cpp

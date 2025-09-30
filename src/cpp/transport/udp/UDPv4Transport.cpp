@@ -450,6 +450,18 @@ void UDPv4Transport::create_sender_resource_with_whitelist(SendResourceList& sen
                         unicastSocket =
                             OpenAndBindUnicastOutputSocket(generate_endpoint(infoIP->name, port), real_port);
                         SetSocketOutboundInterface(unicastSocket, infoIP->name);
+                        // set DF is FALSE
+#if defined(_WIN32)
+                    BOOL df_flag = FALSE;
+                    if (setsockopt(getSocketPtr(unicastSocket)->native_handle(), IPPROTO_IP, IP_DONTFRAGMENT, (const char*)&df_flag, sizeof(df_flag)) == SOCKET_ERROR) {
+                        logError(RTPS_MSG_OUT, "setsockopt failed to set IP_DONTFRAGMENT with error: " << WSAGetLastError());
+                    }
+#else
+                    int pmtu = IP_PMTUDISC_DONT;  // 设置为允许分片
+                    if (setsockopt(getSocketPtr(unicastSocket)->native_handle(), IPPROTO_IP, IP_MTU_DISCOVER, &pmtu, sizeof(pmtu)) != 0) {
+                        logError(RTPS_MSG_OUT, "setsockopt failed to set IP_MTU_DISCOVER with error: " << strerror(errno));
+                    }
+#endif
                         if (first_time_open_output_channel_) {
                             getSocketPtr(unicastSocket)->set_option(ip::multicast::enable_loopback(true));
                             first_time_open_output_channel_ = false;

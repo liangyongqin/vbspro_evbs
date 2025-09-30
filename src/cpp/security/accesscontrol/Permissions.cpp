@@ -748,7 +748,6 @@ PermissionsHandle* Permissions::validate_local_permissions(Authentication&, cons
         }
     }
 
-    exception = _SecurityException_("Not found permissions policy, please check permissions file");
     WARNING_SECURITY_LOGGING("Permissions", exception.what());
 
     delete ah;

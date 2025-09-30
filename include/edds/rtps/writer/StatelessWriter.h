@@ -190,6 +190,8 @@ class StatelessWriter : public RTPSWriter {
 
     edds::dds::builtin::StatisticProxyInfos get_proxy_infos() override;
 
+    void FilterReaderLocators(ReaderProxyData& rdata, ReaderLocator* reader);
+
  private:
     void init(RTPSParticipantImpl* participant, const WriterAttributes& attributes);
 

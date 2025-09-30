@@ -64,6 +64,7 @@ class UDSStreamChannelResource : public ChannelResource {
     std::mutex read_mutex_;
     std::atomic<UDSConnectionStatus> connection_status_;
     UDSConnectionType connection_type_;
+    bool is_server_ = false;
 
  public:
     UDSStreamChannelResource(UDSStreamTransportInterface* parent, asio::io_service& service, const Locator& locator,
@@ -74,7 +75,7 @@ class UDSStreamChannelResource : public ChannelResource {
 
     UDSStreamChannelResource(UDSStreamTransportInterface* parent, asio::io_service& service,
                              std::shared_ptr<asio::local::stream_protocol::socket> socket, const Locator& locator,
-                             const Locator& remote_locator, uint32_t maxMsgSize);
+                             const Locator& remote_locator, uint32_t maxMsgSize, bool is_server = false);
 
     virtual ~UDSStreamChannelResource();
 

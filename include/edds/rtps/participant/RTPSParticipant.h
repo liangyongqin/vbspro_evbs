@@ -111,7 +111,7 @@ class RTPS_DllAPI RTPSParticipant : public vbs::dispatcher::SubstrateParticipant
     bool delete_writer(vbs::dispatcher::SubstrateWriter* writer) override;
     bool delete_reader(vbs::dispatcher::SubstrateReader* reader) override;
     bool RegisterTransport(uint32_t type) override;
-
+    bool bTransportRegistered(uint32_t type) override;
     //! Get the GUID_t of the RTPSParticipant.
     const GUID_t& getGuid() const override;
     /**
@@ -332,6 +332,8 @@ class RTPS_DllAPI RTPSParticipant : public vbs::dispatcher::SubstrateParticipant
     const std::vector<RTPSWriter*>& getAllWriters() const;
 
     const std::vector<RTPSReader*>& getAllReaders() const;
+
+    std::string get_db_info(bool log_record);
 
     // Get all the participants in DataBase
     bool get_participants_in_db(std::vector<GuidPrefix_t>& prefix_list) const override;

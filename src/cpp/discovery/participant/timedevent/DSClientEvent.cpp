@@ -37,7 +37,8 @@ DSClientEvent::DSClientEvent(PDPClient* p_PDP, double interval)
     : TimedEvent(
           p_PDP->getRTPSParticipant()->getEventResource(), [this]() { return event(); }, interval),
       mp_PDP(p_PDP),
-      mp_EDP(static_cast<EDPClient*>(mp_PDP->getEDP())) {}
+      mp_EDP(static_cast<EDPClient*>(mp_PDP->getEDP())),
+      client_sync_interval_(interval) {}
 
 DSClientEvent::~DSClientEvent() {}
 
@@ -45,23 +46,10 @@ bool DSClientEvent::event() {
     // logDebug(CLIENT_PDP_THREAD, "Client " << mp_PDP->getRTPSParticipant()->getGuid() << " DSClientEvent Period");
     bool restart = false;
 
-    // Iterate over remote servers to check for new unmatched servers
-    ParticipantProxyData* part_proxy_data;
-    vbs::shared_lock<vbs::shared_mutex> lock(mp_PDP->mp_builtin->getDiscoveryMutex());
-
-    for (const auto& server : mp_PDP->connected_servers()) {
-        std::unique_lock<std::recursive_mutex> pdp_lock(*mp_PDP->getMutex());
-        // Get the participant proxy data of the server
-        part_proxy_data = mp_PDP->get_participant_proxy_data(server.guidPrefix);
-        if (nullptr != part_proxy_data) {
-            // Match EDP endpoints with this server if necessary
-            if (!mp_EDP->areRemoteEndpointsMatched(part_proxy_data)) {
-                mp_EDP->assignRemoteEndpoints(*(part_proxy_data), true);
-            }
-        } else {
-            elogError(CLIENT_PDP_THREAD, RetCode_t::RETCODE_ERROR,
-                      "Error while retrieving Participant Proxy Data of a connected server: " << server.guidPrefix);
-        }
+    if (getIntervalMilliSec() == PDP_RESTART_TIMER_DELAY) {
+        update_interval_millisec(client_sync_interval_);
+        cancel_timer();
+        restart_timer();
     }
 
     if (mp_PDP->connected_servers().size() < mp_PDP->remote_server_locators().size()) {

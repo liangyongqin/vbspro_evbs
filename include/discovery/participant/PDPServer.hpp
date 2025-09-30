@@ -39,6 +39,8 @@
 #include <discovery/participant/timedevent/DServerEvent.hpp>
 #include <edds/rtps/messages/RTPSMessageGroup.h>
 #include <edds/rtps/resources/ResourceEvent.h>
+#include <discovery/monitoring/MonitorPid.hpp>
+#include <deps/common/DBQueue.hpp>
 
 namespace evbs {
 namespace ertps {
@@ -211,6 +213,24 @@ class PDPServer : public PDP {
 
     bool get_participant_of_name(const std::string& participant_name, DiscoveryParticipantInfo& part_info) override;
 
+    // Add monitored process
+    void add_monitored_process(int pid, const GUID_t& guid);
+
+    // Remove monitored process
+    void remove_monitored_process(int pid);
+
+    // Remove monitored GUID
+    void remove_monitored_guid(const GUID_t& guid) override;
+
+    // Process exit callback
+    void on_process_exit(int pid, const GUID_t& guid);
+
+    // Process exit callback
+    bool process_client_exit();
+
+    // Debug method to dump monitored processes
+    void dump_monitored_processes();
+
  protected:
     void update_builtin_locators() override;
 
@@ -361,6 +381,17 @@ class PDPServer : public PDP {
 
     //! TRANSIENT or TRANSIENT_LOCAL durability;
     DurabilityKind_t durability_;
+
+    /**
+     * TimedEvent for client exit
+     */
+    TimedEvent* client_exit_event_;
+
+    //! Process exit monitor
+    ProcessExitMonitor monitor_;
+
+    //! Queue for client exit
+    vbs::DBQueue<GUID_t> client_exit_queue_;
 };
 
 }  // namespace rtps

@@ -78,8 +78,8 @@ void EDPServerPUBListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReade
     if (change->kind == ALIVE) {
         // Use a lambda to capture this explicitly and allow dynamic qos setting
         WriterAddedCallback writer_added_callback = [this](RTPSReader* reader, CacheChange_t* change,
-                                                           vbsutil::xmlparser::WriterQos& qos) {
-            this->continue_with_writer(reader, change, qos);
+                                                           vbsutil::xmlparser::WriterQos& qos, bool take_locator) {
+            this->continue_with_writer(reader, change, qos, take_locator);
         };
         // Note: add_writer_from_change() removes the change from the EDP publications' reader history, but it does not
         // return it to the pool
@@ -131,13 +131,13 @@ bool EDPServerPUBListener::get_writer_proxy_topic_name(GUID_t auxGUID, std::stri
 }
 
 void EDPServerPUBListener::notify_discoverydatabase(std::string topic_name, std::string type_name, RTPSReader* reader,
-                                                    CacheChange_t* change, const WriterQos& qos) {
+                                                    CacheChange_t* change, const WriterQos& qos, bool take_locator) {
     // Notify the DiscoveryDataBase if it is enabled already
     // In case it is not enable, the change should not be updated or released because it is been
     // updated from a backup
     if (!get_pdp()->discovery_db().backup_in_progress()) {
         if (topic_name.size() > 0 &&
-            get_pdp()->discovery_db().update(change, std::move(topic_name), qos, std::move(type_name))) {
+            get_pdp()->discovery_db().update(change, std::move(topic_name), qos, std::move(type_name), take_locator)) {
             // From here on, the discovery database takes ownership of the CacheChange_t. Henceforth there are no
             // references to the CacheChange_t.
             // Ensure processing time for the cache by triggering the Server thread (which process the updates
@@ -155,11 +155,11 @@ void EDPServerPUBListener::notify_discoverydatabase(std::string topic_name, std:
 }
 
 void EDPServerPUBListener::continue_with_writer(RTPSReader* reader, CacheChange_t* change,
-                                                vbsutil::xmlparser::WriterQos& qos) {
+                                                vbsutil::xmlparser::WriterQos& qos, bool take_locator) {
     std::string topic_name;
     std::string type_name;
     (void)get_writer_proxy_topic_name(iHandle2GUID(change->instanceHandle), topic_name, type_name);
-    notify_discoverydatabase(std::move(topic_name), std::move(type_name), reader, change, qos);
+    notify_discoverydatabase(std::move(topic_name), std::move(type_name), reader, change, qos, take_locator);
 }
 
 PDPServer* EDPServerSUBListener::get_pdp() {
@@ -205,8 +205,9 @@ void EDPServerSUBListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReade
     // DATA(r) case: new reader or updated information about an existing reader
     if (change->kind == ALIVE) {
         ReaderAddedCallback reader_added_callback = [this](RTPSReader* reader, CacheChange_t* change,
-                                                           vbsutil::xmlparser::ReaderQos& qos) {
-            this->continue_with_reader(reader, change, qos);
+                                                           vbsutil::xmlparser::ReaderQos& qos, bool take_locator,
+                                                           uint32_t queue_id) {
+            this->continue_with_reader(reader, change, qos, take_locator, queue_id);
         };
         // Note: add_reader_from_change() removes the change from the EDP subscriptions' reader history, but it does not
         // return it to the pool
@@ -258,13 +259,14 @@ bool EDPServerSUBListener::get_reader_proxy_topic_name(GUID_t auxGUID, std::stri
 }
 
 void EDPServerSUBListener::notify_discoverydatabase(std::string topic_name, std::string type_name, RTPSReader* reader,
-                                                    CacheChange_t* change, const vbsutil::xmlparser::ReaderQos& qos) {
+                                                    CacheChange_t* change, const vbsutil::xmlparser::ReaderQos& qos,
+                                                    bool take_locator, uint32_t queue_id) {
     // Notify the DiscoveryDataBase if it is enabled already
     // In case it is not enable, the change should not be updated or released because it is been
     // updated from a backup
     if (!get_pdp()->discovery_db().backup_in_progress()) {
-        if (topic_name.size() > 0 &&
-            get_pdp()->discovery_db().update(change, std::move(topic_name), qos, std::move(type_name))) {
+        if (topic_name.size() > 0 && get_pdp()->discovery_db().update(change, std::move(topic_name), qos,
+                                                                      std::move(type_name), take_locator, queue_id)) {
             // From here on, the discovery database takes ownership of the CacheChange_t. Henceforth there are no
             // references to the CacheChange_t.
             // Ensure processing time for the cache by triggering the Server thread (which process the updates
@@ -282,11 +284,12 @@ void EDPServerSUBListener::notify_discoverydatabase(std::string topic_name, std:
 }
 
 void EDPServerSUBListener::continue_with_reader(RTPSReader* reader, CacheChange_t* change,
-                                                vbsutil::xmlparser::ReaderQos& qos) {
+                                                vbsutil::xmlparser::ReaderQos& qos, bool take_locator,
+                                                uint32_t queue_id) {
     std::string topic_name;
     std::string type_name;
     (void)get_reader_proxy_topic_name(iHandle2GUID(change->instanceHandle), topic_name, type_name);
-    notify_discoverydatabase(std::move(topic_name), std::move(type_name), reader, change, qos);
+    notify_discoverydatabase(std::move(topic_name), std::move(type_name), reader, change, qos, take_locator, queue_id);
 }
 
 } /* namespace rtps */

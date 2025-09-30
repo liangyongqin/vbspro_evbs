@@ -455,21 +455,31 @@ bool WriterProxyData::readFromCDRMessage(CDRMessage_t* msg_cdr, RTPSParticipantI
                 if (!edds::dds::ParameterSerializer<ParameterLocator_t>::read_from_cdr_message(p, msg, plength)) {
                     return false;
                 }
+                elogInfo(RTPS_WRITER_PROXY,
+                         "Remote writer Locator carried in the message: " << p.locator << " guid: " << m_guid);
                 if (p.locator.kind == LOCATOR_KIND_SHM) {
-                    is_filtered(true);
                     break;
                 }
                 if (p.locator.kind == LOCATOR_KIND_DSF) {
                     remote_locators_.add_unicast_locator(p.locator);
-                } else if (p.locator.kind == LOCATOR_KIND_UDPv4) {
-                    bool bRegistered = localParticipant->registed_user_transport();
+                    break;
+                } else if (p.locator.kind == LOCATOR_KIND_UDS) {
+                    bool bRegistered = localParticipant->registed_user_transport(
+                        vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS);
                     if (!bRegistered) {
                         remote_locators_.add_unicast_locator(p.locator);
                         break;
                     }
+                    is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS, true);
+                } else if (p.locator.kind == LOCATOR_KIND_UDPv4) {
+                    bool bRegistered = localParticipant->registed_user_transport(
+                        vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP);
+                    if (!bRegistered) {
+                        remote_locators_.add_unicast_locator(p.locator);
+                        break;
+                    }
+                    is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP, true);
                 }
-                elogInfo(RTPS_WRITER_PROXY,
-                         "Remote writer Locator carried in the message: " << p.locator << " guid: " << m_guid);
                 Locator_t temp_locator;
                 if (localParticipant->network_factory()->transform_remote_locator(
                         localParticipant->get_transport_name(), p.locator, temp_locator) &&
@@ -478,7 +488,6 @@ bool WriterProxyData::readFromCDRMessage(CDRMessage_t* msg_cdr, RTPSParticipantI
                                                       &are_shm_default_locators_present, &remote_locators_,
                                                       temp_locator, true);
                 }
-                is_filtered(true);
                 break;
             }
             case edds::dds::PID_MULTICAST_LOCATOR: {
@@ -597,7 +606,7 @@ bool WriterProxyData::readFromCDRMessage(CDRMessage_t* msg_cdr, RTPSParticipantI
             return true;
         }
     } catch (std::bad_alloc& ba) {
-        std::cerr << "bad_alloc caught: " << ba.what() << '\n';
+        elogWarning(XTYPES, "readFromCDRMessage(Writer proxy) " << m_topicName << " bad_alloc caught: " << ba.what());
     }
 
     return false;
@@ -624,6 +633,8 @@ void WriterProxyData::clear() {
     m_properties.clear();
     m_properties.length = 0U;
     m_crc16Idl = "";
+    set_host_id(0);
+    set_pid(0);
 }
 
 void WriterProxyData::copy(WriterProxyData* wdata) {
@@ -643,6 +654,8 @@ void WriterProxyData::copy(WriterProxyData* wdata) {
     persistence_guid_ = wdata->persistence_guid_;
     m_properties = wdata->m_properties;
     m_crc16Idl = wdata->m_crc16Idl;
+    set_host_id(wdata->m_hostId);
+    set_pid(wdata->m_pid);
 }
 
 bool WriterProxyData::is_update_allowed(const WriterProxyData& wdata) const {
@@ -727,12 +740,21 @@ void WriterProxyData::set_remote_locators(const RemoteLocatorList& locators, RTP
     }
 }
 
-void WriterProxyData::is_filtered(bool filter) {
-    is_filtered_ = filter;
+bool WriterProxyData::has_udp_locators() const {
+    for (const auto& loc : remote_locators_.unicast) {
+        if (loc.kind == LOCATOR_KIND_UDPv4) {
+            return true;
+        }
+    }
+    return false;
 }
 
-bool WriterProxyData::is_filtered() const {
-    return is_filtered_;
+void WriterProxyData::is_filtered(vbs::RemoteEndpointInfo::LocatorType type, bool filter) {
+    is_filtered_[type] = filter;
+}
+
+bool WriterProxyData::is_filtered(vbs::RemoteEndpointInfo::LocatorType type) const {
+    return is_filtered_[type];
 }
 
 } /* namespace rtps */

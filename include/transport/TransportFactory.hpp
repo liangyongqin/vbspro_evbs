@@ -192,6 +192,7 @@ class TransportFactory {
     void Shutdown(std::string name);
     void update_network_interfaces(std::string name);
     bool select_multicast(std::string name, Locator_t& locator);
+    bool DestroyReceiverResources(std::string name, Locator_t& local);
 
  private:
     // 单进程独享的单例对象必须禁止拷贝构造操作

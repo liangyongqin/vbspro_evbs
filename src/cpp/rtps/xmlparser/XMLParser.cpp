@@ -112,6 +112,27 @@ XMLP_ret XMLParser::parseXML(tinyxml2::XMLDocument& xmlDoc, vbsutil::xmlparser::
             } else if (strcmp(tag, xmlString::BASEXML) == 0 || strcmp(tag, xmlString::RPC) == 0) {
             } else if (strcmp(tag, xmlString::AGENT) == 0) {
                 ret = parseAgentConfig(node);
+#if HAVE_SECURITY
+            } else if (strcmp(tag, xmlString::SECURITY) == 0) {
+                const char* text = node->GetText();
+                if (text != nullptr) {
+                    std::string security;
+                    security.resize(strlen(text));
+                    // convert to lowercase
+                    std::transform(text, text + security.size(), security.begin(),
+                                   [](unsigned char c) { return std::tolower(c); });
+
+                    if (security == "false") {
+                        vbsutil::xmlparser::XMLParserpart::set_security(false);
+                    } else if (security == "true") {
+                        vbsutil::xmlparser::XMLParserpart::set_security(true);
+                    } else if (security == "enforcing") {
+                        vbsutil::xmlparser::XMLParserpart::set_enforce(true);
+                    } else if (security == "permissive") {
+                        vbsutil::xmlparser::XMLParserpart::set_enforce(false);
+                    }
+                }
+#endif
             } else {
                 elogError(XMLPARSER, RetCode_t::RETCODE_ERROR, "Not expected tag: '" << tag << "'");
                 ret = XMLP_ret::XML_ERROR;

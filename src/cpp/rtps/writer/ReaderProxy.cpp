@@ -182,8 +182,12 @@ void ReaderProxy::add_change(const ChangeForReader_t& change, bool is_relevant, 
 
 void ReaderProxy::add_change(const ChangeForReader_t& change, bool is_relevant) {
     assert(change.getSequenceNumber() > changes_low_mark_);
-    assert(changes_for_reader_.empty() ? true
-                                       : change.getSequenceNumber() > changes_for_reader_.back().getSequenceNumber());
+
+    if (!changes_for_reader_.empty()) {
+        if (change.getSequenceNumber() <= changes_for_reader_.back().getSequenceNumber()) {
+            return;
+        }
+    }
 
     // Irrelevant changes are not added to the collection
     if (!is_relevant) {
@@ -197,7 +201,6 @@ void ReaderProxy::add_change(const ChangeForReader_t& change, bool is_relevant) 
         // This should never happen
         elogError(RTPS_READER_PROXY, RetCode_t::RETCODE_ERROR,
                   "Error adding change " << change.getSequenceNumber() << " to reader proxy " << guid());
-        vbsutil::elog::Log::Flush();
         assert(false);
     }
 }

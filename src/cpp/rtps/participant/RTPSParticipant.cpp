@@ -268,12 +268,29 @@ bool RTPSParticipant::RegisterTransport(uint32_t type) {
     //重新更新proxy的locator信息
 }
 
+// @brief Check if the transport is registered and the user transport is registered
+// @param type The type of the transport
+// @return True if the transport is registered and the user transport is registered, false otherwise
+bool RTPSParticipant::bTransportRegistered(uint32_t type) {
+    // only check UDS and UDP, if check other transport, return false
+    if (static_cast<vbs::transport::TransmitorType>(type) != vbs::transport::TransmitorType::TRANSMITOR_TYPE_UDS &&
+        static_cast<vbs::transport::TransmitorType>(type) != vbs::transport::TransmitorType::TRANSMITOR_TYPE_UDP) {
+        return false;
+    }
+    return (mp_impl->bTransportRegistered(static_cast<vbs::transport::TransmitorType>(type)) &&
+            mp_impl->registed_user_transport(static_cast<vbs::RemoteEndpointInfo::LocatorType>(type)));
+}
+
 ReturnCode_t RTPSParticipant::assert_liveliness(vbs::dispatcher::SubstrateWriter* writer) {
     return mp_impl->assert_liveliness(static_cast<RTPSWriter*>(writer));
 }
 
 ReturnCode_t RTPSParticipant::assert_liveliness() {
     return mp_impl->assert_liveliness();
+}
+
+std::string RTPSParticipant::get_db_info(bool log_record) {
+    return mp_impl->get_db_info(log_record);
 }
 
 // Get all the participants in DataBase

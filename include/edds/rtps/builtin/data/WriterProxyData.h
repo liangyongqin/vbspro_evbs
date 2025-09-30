@@ -25,7 +25,7 @@
 
 #include <ertps/qos/WriterQos.h>
 #include <ertps/attributes/TopicAttributes.h>
-
+#include <history/RemoteEndpointInfo.h>
 #include <ertps/utils/fixed_size_string.hpp>
 #include <edds/rtps/attributes/RTPSParticipantAllocationAttributes.hpp>
 
@@ -90,6 +90,8 @@ class WriterProxyData {
     RTPS_DllAPI bool has_locators() const {
         return (!remote_locators_.unicast.empty()) || (!remote_locators_.multicast.empty());
     }
+
+    RTPS_DllAPI bool has_udp_locators() const;
 
     RTPS_DllAPI void set_remotelocators(const RemoteLocatorList& other_locators_) {
         remote_locators_ = other_locators_;
@@ -233,8 +235,14 @@ class WriterProxyData {
     //! set idl crc16
     RTPS_DllAPI void setIdlCrc16(std::string crc16_input) { m_crc16Idl = std::move(crc16_input); }
 
-    void is_filtered(bool filter);
-    bool is_filtered() const;
+    void is_filtered(vbs::RemoteEndpointInfo::LocatorType type, bool filter);
+    bool is_filtered(vbs::RemoteEndpointInfo::LocatorType type) const;
+
+    void set_host_id(uint16_t host_id) { m_hostId = host_id; }
+    uint16_t get_host_id() const { return m_hostId; }
+
+    void set_pid(uint32_t pid) { m_pid = pid; }
+    int32_t get_pid() const { return m_pid; }
 
  private:
     //! GUID
@@ -274,7 +282,13 @@ class WriterProxyData {
     std::string m_crc16Idl = "";
 
     // 判断是否已经过滤locator
-    bool is_filtered_ = false;
+    bool is_filtered_[2] = {false};
+
+    //! Host ID
+    uint16_t m_hostId = 0;
+
+    //! Process ID
+    int32_t m_pid = 0;
 };
 
 } /* namespace rtps */

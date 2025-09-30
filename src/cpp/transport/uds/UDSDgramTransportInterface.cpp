@@ -307,7 +307,6 @@ bool UDSDgramTransportInterface::OpenOutputChannel(SendResourceList& sender_reso
         sender_resource_list.emplace_back(
             static_cast<SenderResource*>(new UDSDgramSenderResource(*this, socket_send, 65535U)));
     } catch (const std::exception& e) {
-        // std::cerr << e.what() << '\n';
         return false;
     }
     return true;

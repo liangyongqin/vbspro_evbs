@@ -111,6 +111,7 @@ PDP::PDP(BuiltinProtocols* built, const RTPSParticipantAllocationAttributes& all
       temp_writer_proxies_({allocation.locators.max_unicast_locators, allocation.locators.max_multicast_locators,
                             allocation.data_limits}),
       mp_mutex(new std::recursive_mutex()),
+      startTime_mutex(new std::recursive_mutex()),
       resend_participant_info_event_(nullptr) {
     size_t max_unicast_locators = allocation.locators.max_unicast_locators;
     size_t max_multicast_locators = allocation.locators.max_multicast_locators;
@@ -158,6 +159,7 @@ PDP::~PDP() {
     }
 
     delete mp_mutex;
+    delete startTime_mutex;
 }
 
 ParticipantProxyData* PDP::add_participant_proxy_data(const GUID_t& participant_guid, bool with_lease_duration,
@@ -202,8 +204,11 @@ ParticipantProxyData* PDP::add_participant_proxy_data(const GUID_t& participant_
     ret_val->should_check_lease_duration = with_lease_duration;
     ret_val->m_guid = participant_guid;
     ret_val->m_startTime = startTime;
+    ret_val->m_hostId = vbs::SystemInfo::instance().host_id();
+    ret_val->m_pid = vbs::SystemInfo::instance().process_id();
     if (nullptr != participant_proxy_data) {
         ret_val->copy(*participant_proxy_data);
+
         ret_val->isAlive = true;
         // Notify discovery of remote participant
         getRTPSParticipant()->set_remote_evbsversion(participant_proxy_data->m_evbsRemoteVersion);
@@ -211,6 +216,8 @@ ParticipantProxyData* PDP::add_participant_proxy_data(const GUID_t& participant_
     }
     (void)participant_proxies_.push_back(ret_val);
 
+    std::lock_guard<std::recursive_mutex> lock(*startTime_mutex);
+    (void)pdata_startTime.insert(std::make_pair(participant_guid.guidPrefix, startTime));
     return ret_val;
 }
 
@@ -331,6 +338,12 @@ void PDP::initializeParticipantProxyData(ParticipantProxyData* participant_data)
         // If persistent is set, set it into the participant proxy
         if (persistent != c_GuidPrefix_Unknown) {
             participant_data->set_persistence_guid(GUID_t(persistent, c_EntityId_RTPSParticipant));
+            if (participant_data->m_guid.guidPrefix.is_guid_static()) {
+                participant_data->m_hostId = vbs::SystemInfo::instance().host_id();
+                participant_data->m_pid = vbs::SystemInfo::instance().process_id();
+            } else {
+                logWarning(RTPS_PDP, "Static GUID Need set GUID Prefix to 0F.01.xx.xx.xx.xx.xx.xx.xx.xx.xx.01");
+            }
         }
     }
 
@@ -351,24 +364,6 @@ void PDP::initializeParticipantProxyData(ParticipantProxyData* participant_data)
         attributes.default_external_unicast_locators);
 
     participant_data->m_participantName = std::string(attributes.getName());
-
-    if (participant_data->m_participantName.to_string() == "RTPSParticipant") {
-        char buffer[256] = {0};
-#if defined(_WIN32)
-        GetModuleFileName(NULL, buffer, sizeof(buffer) - 1);
-        std::string processPath(buffer);
-        size_t pos = processPath.find_last_of("\\/");
-        participant_data->m_participantName = processPath.substr(pos + 1);
-#elif defined(__linux)
-        ssize_t len = readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
-        if (len != -1) {
-            buffer[len] = '\0';
-            std::string fullPath(buffer);
-            size_t lastSlashIndex = fullPath.find_last_of("\\/");
-            participant_data->m_participantName = fullPath.substr(lastSlashIndex + 1);
-        }
-#endif
-    }
     participant_data->m_hostName = vbs::SystemInfo::get_hostname();
 
 #if HAVE_SECURITY
@@ -529,7 +524,6 @@ void PDP::announceParticipantState(WriterHistory& history, bool new_change, bool
                     change->serializedPayload.encapsulation = (uint16_t)PL_CDR_LE;
                     aux_msg.msg_endian = LITTLEEND;
 #endif  // if __BIG_ENDIAN__
-
                     if (proxy_data_copy.writeToCDRMessage(&aux_msg, true)) {
                         change->serializedPayload.length = (uint16_t)aux_msg.length;
                         (void)history.add_change(change, wparams);
@@ -836,6 +830,8 @@ ReaderProxyData* PDP::addReaderProxyData(
                 // Copy network configuration from participant to reader proxy
                 // ret_val->networkConfiguration(pit->m_networkConfiguration);
                 // Add to ParticipantProxyData
+                ret_val->set_host_id(pit->m_hostId);
+                ret_val->set_pid(pit->m_pid);
                 (*pit->m_readers)[reader_guid.entityId] = ret_val;
             } catch (const foonathan::memory::bad_node_size& e) {  //LCOV_EXCL_START
                 logWarning(RTPS_PDP, std::string("catch bad_node_size exception:") << e.what());
@@ -937,6 +933,8 @@ WriterProxyData* PDP::addWriterProxyData(
                 // Copy network configuration from participant to writer proxy
                 // ret_val->networkConfiguration(pit->m_networkConfiguration);
                 // Add to ParticipantProxyData
+                ret_val->set_host_id(pit->m_hostId);
+                ret_val->set_pid(pit->m_pid);
                 (*pit->m_writers)[writer_guid.entityId] = ret_val;
             } catch (const foonathan::memory::bad_node_size& e) {  //LCOV_EXCL_START
                 logWarning(RTPS_PDP, std::string("catch bad_node_size exception:") << e.what());
@@ -1009,6 +1007,8 @@ bool PDP::remove_remote_participant(const GUID_t& partGUID, ParticipantDiscovery
                 break;
             }
         }
+        std::lock_guard<std::recursive_mutex> lock(*startTime_mutex);
+        pdata_startTime.erase(partGUID.guidPrefix);
     }
 
     if (pdata != nullptr) {
@@ -1240,9 +1240,30 @@ void PDP::check_remote_participant_liveliness(ParticipantProxyData* remote_parti
             remote_participant->last_received_message_tm() +
             std::chrono::microseconds(TimeConv::Duration_t2MicroSecondsInt64(remote_participant->m_leaseDuration));
         if (now > real_lease_tm) {
+            std::vector<GUID_t> tmp_client_by_server;
+            GUID_t Server_guid = GUID_t::unknown();
+            if (getLocalParticipantProxyData()->get_participant_type() == edds::rtps::ParticipantType::SERVER &&
+                remote_participant->get_participant_type() == edds::rtps::ParticipantType::SERVER) {
+                Server_guid = remote_participant->m_guid;
+                for (auto it = client_by_server.begin(); it != client_by_server.end();) {
+                    if (it->second == remote_participant->m_guid.guidPrefix) {
+                        tmp_client_by_server.push_back(it->first);
+                        it = client_by_server.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
             guard.unlock();
             logWarning(RTPS_PDP, "Participant " << remote_participant->m_guid << " timeout and removed.");
+            remove_monitored_guid(remote_participant->m_guid);
             (void)remove_remote_participant(remote_participant->m_guid, ParticipantDiscoveryInfo::DROPPED_PARTICIPANT);
+            for (auto it : tmp_client_by_server) {
+                // The remote server goes offline, and the client it synchronizes with goes offline at the same time.
+                logInfo(RTPS_PDP,
+                        "Client " << it << " is removed due to Server " << Server_guid << " timeout and offline");
+                (void)remove_remote_participant(it, ParticipantDiscoveryInfo::DROPPED_PARTICIPANT);
+            }
             return;
         }
 

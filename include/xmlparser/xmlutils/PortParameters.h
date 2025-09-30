@@ -89,22 +89,22 @@ class PortParameters {
     /**
      * 通过PDP接收端口解析Domain ID
      * @param port 接收到的端口号
-     * @return 成功返回非负Domain ID，失败返回-1
+     * @return 成功返回非负Domain ID，失败返回 DOMAIN_ID_UNKNOWN
      */
     inline DomainId_t getDomainId(int16_t port) const {
         if (port < portBase || port > static_cast<uint16_t>(portBase + (DOMAIN_ID_MAX * domainIDGain) + offsetd0)) {
-            return -1;
+            return vbs::common::types::DOMAIN_ID_UNKNOWN;
         }
 
         const uint16_t port_diff = port - portBase;
 
         if (port_diff % domainIDGain != offsetd0) {
-            return -1;
+            return vbs::common::types::DOMAIN_ID_UNKNOWN;
         }
 
-        const uint16_t domain_id = port_diff / domainIDGain;
+        const DomainId_t domain_id = port_diff / domainIDGain;
 
-        return (domain_id <= DOMAIN_ID_MAX) ? domain_id : -1;
+        return (domain_id <= DOMAIN_ID_MAX) ? domain_id : vbs::common::types::DOMAIN_ID_UNKNOWN;
     }
 
  public:

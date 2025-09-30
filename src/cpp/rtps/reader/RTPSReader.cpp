@@ -137,7 +137,6 @@ void RTPSReader::init(const std::shared_ptr<IPayloadPool>& payload_pool,
     } else {
         free_event_ = nullptr;
     }
-
     logDebug(RTPS_READER, "RTPSReader " << this->getGuid() << " created correctly");
 }
 

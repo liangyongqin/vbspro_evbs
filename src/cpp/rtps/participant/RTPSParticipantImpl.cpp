@@ -258,6 +258,15 @@ RTPSParticipantImpl::RTPSParticipantImpl(uint32_t domain_id, const RTPSParticipa
             }  //LCOV_EXCL_STOP
         }
 #endif
+        if (m_att.builtin.discovery_config.discoveryProtocol == DiscoveryProtocol_t::CLIENT &&
+            m_att.transport_type == ertps::rtps::TransportTypeKind::TRANSPORT_TYPE_UDP) {
+            bRegistered = RegisterTransport(vbs::transport::TransmitorType::TRANSMITOR_TYPE_UDP);
+            if (!bRegistered) {
+                elogError(RTPS_PARTICIPANT, RetCode_t::RETCODE_ERROR,  //LCOV_EXCL_START
+                          "Participant " << getGuid() << "RTPS Client register UDP transport faild");
+                return;
+            }  //LCOV_EXCL_STOP
+        }
         if ((m_att.builtin.discovery_config.discoveryProtocol == DiscoveryProtocol_t::SERVER ||
              m_att.builtin.discovery_config.discoveryProtocol == DiscoveryProtocol_t::BACKUP) &&
             !m_att.userTransports.empty()) {
@@ -408,6 +417,7 @@ bool RTPSParticipantImpl::RegisterTransport(vbs::transport::TransmitorType type)
 
         (void)createReceiverResources(m_att.builtin.metatrafficUnicastLocatorList, true, false, LOCATOR_KIND_UDS);
         (void)createSenderResources(m_att.builtin.metatrafficUnicastLocatorList);
+        registed_user_transport(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS, true);
         return true;
     } else if (type == TransmitorType::TRANSMITOR_TYPE_RAW) {
         RAWTransportDescriptor descriptor;
@@ -481,6 +491,10 @@ bool RTPSParticipantImpl::RegisterTransport(vbs::transport::TransmitorType type)
                 }
             }
         }
+    }
+    // Only when the user registers the transport flag as true, the subsequent filtering locator is used
+    if (type == vbs::transport::TransmitorType::TRANSMITOR_TYPE_UDP) {
+        registed_user_transport(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP, true);
     }
 
     if (!bRegistered) {
@@ -605,9 +619,11 @@ bool RTPSParticipantImpl::RegisterTransport(vbs::transport::TransmitorType type)
     (void)createReceiverResources(m_att.defaultMulticastLocatorList, true, initialized_);
     (void)createSenderResources(m_att.defaultUnicastLocatorList);
 
-    registed_user_transport(true);
-
     return true;
+}
+
+bool RTPSParticipantImpl::bTransportRegistered(TransmitorType type) {
+    return m_transportFactory->bTransportRegistered(get_transport_name(), type);
 }
 
 void RTPSParticipantImpl::enable() {
@@ -842,9 +858,13 @@ bool RTPSParticipantImpl::create_writer(RTPSWriter** writer_out, WriterAttribute
     }
 #endif  // if HAVE_SECURITY
 
-    //create transport resources of user-endpoints later
-    if (is_builtin) {
-        SWriter->builtin = true;
+    //create transport resources of user-endpoints later, if transport type is UDP, create send resources and
+    //associate receivers with endpoint
+    if (is_builtin || m_att.transport_type == ertps::rtps::TransportTypeKind::TRANSPORT_TYPE_UDP) {
+        if (is_builtin) {
+            SWriter->builtin = true;
+        }
+
         (void)createSendResources(SWriter);
 
         if (param.endpoint.reliabilityKind == RELIABLE) {
@@ -936,8 +956,10 @@ bool RTPSParticipantImpl::create_reader(RTPSReader** reader_out, ReaderAttribute
 #endif  // if HAVE_SECURITY
 
     //create transport resources of user-endpoints later
-    if (is_builtin) {
-        SReader->builtin = true;
+    if (is_builtin || m_att.transport_type == ertps::rtps::TransportTypeKind::TRANSPORT_TYPE_UDP) {
+        if (is_builtin) {
+            SReader->builtin = true;
+        }
 
         if (param.endpoint.reliabilityKind == RELIABLE) {
             (void)createSendResources(SReader);
@@ -2439,6 +2461,69 @@ ReturnCode_t RTPSParticipantImpl::assert_liveliness() {
     return ReturnCode_t::RETCODE_ERROR;
 }
 
+std::string RTPSParticipantImpl::get_db_info(bool log_record) {
+    bool ret = false;
+    uint32_t writer_num = 0;
+    uint32_t reader_num = 0;
+    std::vector<vbsutil::xmlparser::GuidPrefix_t> prefix_list;
+    ret = get_participants_in_db(prefix_list);
+    if (!ret) {
+        elogInfo(PARTICIPANT, "prefix_list get failed! ");
+        return "";
+    }
+    std::stringstream output;
+
+    for (auto prefix : prefix_list) {
+        evbs::ertps::rtps::ddb::DiscoveryParticipantInfo part_info;
+        // Get the participant info by guid_prefix
+        ret = get_participant_info(prefix, part_info);
+        if (ret) {
+            std::stringstream tmp_str;
+            tmp_str << "prefix: " << prefix << " part_info: " << part_info;
+            if (log_record) {
+                elogInfo(PARTICIPANT, tmp_str.str());
+            }
+            output << tmp_str.str() << std::endl;
+            for (auto reader : part_info.readers()) {
+                evbs::ertps::rtps::ddb::DiscoveryEndpointInfo reader_info;
+                ret = get_reader_info(reader, reader_info);
+                if (ret) {
+                    if (!reader_info.is_virtual()) {
+                        reader_num++;
+                    }
+                    std::stringstream tmp_str;
+                    tmp_str << "reader_info: " << reader_info;
+                    if (log_record) {
+                        elogInfo(PARTICIPANT, tmp_str.str());
+                    }
+                    output << tmp_str.str() << std::endl;
+                }
+            }
+            for (auto writer : part_info.writers()) {
+                evbs::ertps::rtps::ddb::DiscoveryEndpointInfo writer_info;
+                ret = get_writer_info(writer, writer_info);
+                if (ret) {
+                    if (!writer_info.is_virtual()) {
+                        writer_num++;
+                    }
+                    std::stringstream tmp_str;
+                    tmp_str << "writer_info: " << writer_info;
+                    if (log_record) {
+                        elogInfo(PARTICIPANT, tmp_str.str());
+                    }
+                    output << tmp_str.str() << std::endl;
+                }
+            }
+        }
+    }
+    std::stringstream tmp_str;
+    tmp_str << "participant num: " << prefix_list.size() << " writer num: " << writer_num
+            << " reader num: " << reader_num;
+    elogInfo(PARTICIPANT, tmp_str.str());
+    output << tmp_str.str() << std::endl;
+    return output.str();
+}
+
 // Get all the participants in DataBase
 bool RTPSParticipantImpl::get_participants_in_db(std::vector<GuidPrefix_t>& prefix_list) {
     return pdp()->get_participants_in_db(prefix_list);
@@ -2490,12 +2575,12 @@ bool RTPSParticipantImpl::get_participant_of_name(const std::string& participant
     return pdp()->get_participant_of_name(participant_name, part_info);
 }
 
-void RTPSParticipantImpl::registed_user_transport(bool registed) {
-    registed_user_transport_ = registed;
+void RTPSParticipantImpl::registed_user_transport(vbs::RemoteEndpointInfo::LocatorType type, bool registed) {
+    registed_user_transport_[type] = registed;
 }
 
-bool RTPSParticipantImpl::registed_user_transport() {
-    return registed_user_transport_;
+bool RTPSParticipantImpl::registed_user_transport(vbs::RemoteEndpointInfo::LocatorType type) {
+    return registed_user_transport_[type];
 }
 
 } /* namespace rtps */

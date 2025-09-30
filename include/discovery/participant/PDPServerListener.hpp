@@ -25,6 +25,8 @@
 
 #include <discovery/participant/PDPListener.h>
 #include <array>
+#include <history/WriterListener.h>
+
 namespace evbs {
 namespace ertps {
 namespace rtps {
@@ -71,6 +73,37 @@ class PDPServerListener : public ertps::rtps::PDPListener {
      */
     std::pair<bool, bool> check_server_discovery_conditions(const ertps::rtps::ParticipantProxyData& participant_data,
                                                             std::string& participant_type_str);
+};
+
+/*!
+ * Class PDPServerPUBListener, used to define the behavior when a new WriterProxyData is
+ * received.
+ * @ingroup DISCOVERY_MODULE
+ */
+class PDPServerPUBListener : public vbs::common::WriterListener {
+ public:
+    /*!
+         Constructor
+       * @param in_PDP Pointer to the PDPServer associated with this listener.
+       */
+    PDPServerPUBListener(PDPServer* in_PDP);
+
+    virtual ~PDPServerPUBListener() = default;
+
+    //! Pointer to the associated mp_SPDP;
+    PDPServer* pdp_server();
+
+    /*!
+       * This method is called when all the readers matched with this Writer acknowledge that a cache
+       * change has been received.
+       * @param writer Pointer to the RTPSWriter.
+       * @param change Pointer to the affected CacheChange_t.
+       */
+    void onWriterChangeReceivedByAll(vbs::dispatcher::SubstrateWriter* const writer, CacheChange_t* change) override;
+
+ protected:
+    //! Pointer to the associated mp_SPDP;
+    PDPServer* pdp_server_;
 };
 
 } /* namespace rtps */

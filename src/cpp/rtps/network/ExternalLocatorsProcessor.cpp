@@ -62,7 +62,7 @@ static void get_mask_and_cost(const Locator& locator, uint8_t& mask, uint8_t& co
             break;
 
         default:
-            assert(false && "Unexpected locator kind");
+            logWarning(RTPS_EXTERNAL_LOCATORS_PROCESSOR, "Unexpected locator kind: " << locator.kind);
             break;
     }
 }

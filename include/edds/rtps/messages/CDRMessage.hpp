@@ -300,7 +300,6 @@ inline bool CDRMessage::readUInt16(CDRMessage_t* msg, uint16_t* i16) {
     msg->pos += 2U;
     return true;
 }
-
 inline bool CDRMessage::readOctet(CDRMessage_t* msg, octet* o) {
     if ((msg->pos + 1U) > msg->length) {
         return false;

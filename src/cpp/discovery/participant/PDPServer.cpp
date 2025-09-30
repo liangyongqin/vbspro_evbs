@@ -29,6 +29,7 @@
 #include <iostream>
 #include <mutex>
 #include <set>
+#include <openssl/rand.h>
 
 #include <edds/dds/core/policy/QosPolicies.hpp>
 #include <elog/Log.hpp>
@@ -57,6 +58,7 @@
 #include <ertps/utils/TimeConversion.h>
 #include <edds/dds/builtin/lookup/LookupManager.hpp>
 #include <rtps/reader/ReaderHistoryState.hpp>
+#include <xmlparser/XMLParserPart.h>
 
 using namespace vbs::common;
 namespace evbs {
@@ -84,15 +86,35 @@ PDPServer::PDPServer(BuiltinProtocols* builtin, const RTPSParticipantAllocationA
             }
         }
     }
+#ifndef _WIN32
+    client_exit_event_ = new TimedEvent(
+        resource_event_thread_, [this]() { return this->process_client_exit(); }, 5.0);
+    monitor_.set_exit_callback([this](int pid, const GUID_t& guid) { this->on_process_exit(pid, guid); });
+
+    // Initialize monitor
+    if (!monitor_.init()) {
+        elogError(RTPS_PDP_SERVER, RetCode_t::RETCODE_ERROR, "Failed to initialize process monitor");
+    } else {
+        // Start monitoring
+        monitor_.start_monitoring();
+    }
+#endif
 }
 
 PDPServer::~PDPServer() {
     // Stop timed events
     routine_->cancel_timer();
 
+    // Stop client exit event
+    client_exit_event_->cancel_timer();
+
+    // Stop monitoring
+    monitor_.stop();
+
     // Disable database
     discovery_db_.disable();
 
+    delete (client_exit_event_);
     // Delete timed events
     delete (routine_);
 
@@ -438,6 +460,8 @@ bool PDPServer::create_ds_pdp_reliable_endpoints(DiscoveryServerPDPEndpoints& en
             PLUGIN_ENDPOINT_SECURITY_ATTRIBUTES_FLAG_IS_SUBMESSAGE_ENCRYPTED;
     }
 #endif  // HAVE_SECURITY
+    // PDP publication Listener
+    endpoints.writer.listener_.reset(new PDPServerPUBListener(this));
 
     // Create PDP Writer
     RTPSWriter* wout = nullptr;
@@ -446,7 +470,8 @@ bool PDPServer::create_ds_pdp_reliable_endpoints(DiscoveryServerPDPEndpoints& en
 #else
     EntityId_t writer_entity = c_EntityId_SPDPWriter;
 #endif  // if HAVE_SECURITY
-    if (mp_RTPSParticipant->createWriter(&wout, watt, endpoints.writer.history_.get(), nullptr, writer_entity, true)) {
+    if (mp_RTPSParticipant->createWriter(&wout, watt, endpoints.writer.history_.get(), endpoints.writer.listener_.get(),
+                                         writer_entity, true)) {
         endpoints.writer.writer_ = dynamic_cast<ertps::rtps::StatefulWriter*>(wout);
 
         // 1.1. Enable separate sending so the filter can be called for each change and reader proxy
@@ -660,6 +685,8 @@ void PDPServer::assignRemoteEndpoints(ParticipantProxyData* pdata) {
 #if HAVE_SECURITY
     const security::ParticipantSecurityAttributes& sec_attrs = mp_RTPSParticipant->security_attributes();
     bool green_light = ((sec_attrs.mask() & ~PARTICIPANT_SECURITY_ATTRIBUTES_FLAG_IS_VALID) == 0);
+    const bool permissive = !vbsutil::xmlparser::XMLParserpart::is_enforcing();
+    green_light = green_light && permissive;  // No encryption and permissive
     if (mp_RTPSParticipant->security_manager().discovered_participant(*pdata) || green_light)
 #endif  // HAVE_SECURITY
     {
@@ -747,17 +774,19 @@ void PDPServer::removeRemoteEndpoints(ParticipantProxyData* pdata) {
         return;
     }
 
+    std::string part_type = check_participant_type(pdata->m_properties);
+
     // Compatible reader receives multicast PDP, it records the GUID and sequencenumber of the received packet, but there is no match information.
     // If a simple goes offline and reconnects with the same guid, its PDP will be filtered out, so it needs to be cleaned up here.
     const auto& discovery_config = mp_RTPSParticipant->getAttributes().builtin.discovery_config;
-    if (discovery_config.is_compatible) {
+    if (discovery_config.is_compatible && part_type == edds::rtps::ParticipantType::SIMPLE) {
         auto& reader = endpoints->compatible_reader;
         GUID_t writer_guid(pdata->m_guid.guidPrefix, endpoints->writer.writer_->getGuid().entityId);
+        std::lock_guard<RecursiveTimedMutex> guard(reader.reader_->getMutex());
         reader.reader_->getHistoryState()->history_record.erase(writer_guid);
     }
 
     // Remove remote server
-    std::string part_type = check_participant_type(pdata->m_properties);
     if (part_type == edds::rtps::ParticipantType::SERVER || part_type == edds::rtps::ParticipantType::BACKUP) {
         vbs::shared_lock<vbs::shared_mutex> disc_lock(mp_builtin->getDiscoveryMutex());
         discovery_db_.remove_server(pdata->m_guid.guidPrefix);
@@ -860,7 +889,6 @@ void PDPServer::announceParticipantState(bool new_change, bool dispose /* = fals
                     change->serializedPayload.encapsulation = (uint16_t)PL_CDR_LE;
                     aux_msg.msg_endian = LITTLEEND;
 #endif  // if __BIG_ENDIAN__
-
                     if (proxy_data_copy.writeToCDRMessage(&aux_msg, true)) {
                         change->serializedPayload.length = (uint16_t)aux_msg.length;
                     } else {
@@ -892,8 +920,8 @@ void PDPServer::announceParticipantState(bool new_change, bool dispose /* = fals
                     // Update the database with our own data
                     if (discovery_db().update(
                             change, ddb::DiscoveryParticipantChangeData(
-                                        metatraffic_locators, false, true, false, proxy_data_copy.isCompatible, 0,
-                                        proxy_data_copy.m_participantName, proxy_data_copy.m_startTime,
+                                        metatraffic_locators, false, true, false, false, proxy_data_copy.isCompatible,
+                                        0, proxy_data_copy.m_participantName, proxy_data_copy.m_startTime,
                                         proxy_data_copy.m_leaseDuration, proxy_data_copy.transport_type))) {
                         // Distribute
                         awake_routine_thread();
@@ -1008,7 +1036,7 @@ void PDPServer::announceParticipantState(bool new_change, bool dispose /* = fals
         }
         locators.clear();
 
-        std::vector<GuidPrefix_t> direct_clients_and_servers = discovery_db_.direct_clients_and_servers();
+        std::vector<GuidPrefix_t> direct_clients_and_servers = discovery_db_.direct_clients_and_servers(true);
         for (GuidPrefix_t participant_prefix : direct_clients_and_servers) {
             // Add corresponding remote reader and locator
             remote_readers.emplace_back(participant_prefix, endpoints->reader.reader_->getGuid().entityId);
@@ -1088,9 +1116,11 @@ void PDPServer::awake_routine_thread(double interval_ms /*= 0*/) {
 bool PDPServer::server_update_routine() {
     // There is pending work to be done by the server if there are changes that have not been acknowledged.
     bool pending_work = true;
+    discovery_db().processing_routine(true);
 
     // Must lock the mutes to unlock it in the loop
     discovery_db().lock_incoming_data();
+    (void)discovery_db_.updates_since_last_checked_pdp_acked();
 
     // Execute the server routine
     do {
@@ -1118,8 +1148,10 @@ bool PDPServer::server_update_routine() {
     // If the data queue is not empty re-start the routine.
     // A non-empty queue means that the server has received a change while it is running the processing routine.
     // If not considering disabled and there are changes in queue when disable, it will get in an infinite loop
-    while (!discovery_db_.data_queue_empty() && discovery_db_.is_enabled());
+    while ((!discovery_db_.data_queue_empty() || discovery_db_.updates_since_last_checked_pdp_acked() > 0) &&
+           discovery_db_.is_enabled());
 
+    discovery_db().processing_routine(false);
     // Must restart the routine after the period time
 
     // It uses the free time (no messages to process) to save the new state of the ddb
@@ -1438,17 +1470,14 @@ bool PDPServer::process_to_send_list(const std::vector<CacheChange_t*>& send_lis
 
 bool PDPServer::process_simple_to_send_list(const std::vector<SimpleCacheChange>& send_list,
                                             ertps::rtps::RTPSWriter* writer) {
-    getMutex()->lock();
-    ParticipantProxyData proxy_data_copy(*getLocalParticipantProxyData());
-    getMutex()->unlock();
     // Iterate over DATAs in send_list
-    std::unique_lock<RecursiveTimedMutex> lock(writer->getMutex());
     for (auto simple_change : send_list) {
         CacheChange_t* change = simple_change.change_;
         if (change != nullptr) {
             std::vector<GUID_t> remote_readers;
             LocatorList_t locators;
             if (lookup_participant_locators(simple_change.dst_paticipant_, locators)) {
+                std::unique_lock<RecursiveTimedMutex> lock(writer->getMutex());
                 remote_readers.emplace_back(simple_change.dst_paticipant_, c_EntityId_SPDPReader);
                 send_announcement(change, std::move(remote_readers), std::move(locators),
                                   simple_change.src_paticipant_);
@@ -1508,7 +1537,9 @@ void PDPServer::ping_remote_servers() {
     {
         vbs::shared_lock<vbs::shared_mutex> disc_lock(mp_builtin->getDiscoveryMutex());
         // Get the info to send to these already known locators
-        locators_ping = mp_builtin->m_DiscoveryServers;
+        if (discovery_db_.get_servers().size() < mp_builtin->m_DiscoveryServers.size()) {
+            locators_ping = mp_builtin->m_DiscoveryServers;
+        }
     }
 
     if (!locators_ping.empty()) {
@@ -1989,6 +2020,41 @@ bool PDPServer::has_participant(const std::string& participant_name) {
 
 bool PDPServer::get_participant_of_name(const std::string& participant_name, DiscoveryParticipantInfo& part_info) {
     return discovery_db().get_participant_of_name(participant_name, part_info);
+}
+
+// Add monitored process
+void PDPServer::add_monitored_process(int pid, const GUID_t& guid) {
+    monitor_.add_pid(pid, guid);
+}
+
+// Remove all GUIDs for a specific PID (when process exits)
+void PDPServer::remove_monitored_process(int pid) {
+    monitor_.remove_pid(pid);
+}
+
+// Remove one GUID for a specific PID (when process exits)
+void PDPServer::remove_monitored_guid(const GUID_t& guid) {
+    monitor_.remove_pid_guid(guid.get_process_id(), guid);
+}
+
+// Monitored process exit callback
+void PDPServer::on_process_exit(int pid, const GUID_t& guid) {
+    logInfo(RTPS_PDP_SERVER, "Process " << pid << " exited, cleaning up " << guid << " GUID");
+    client_exit_queue_.Push(guid);
+    client_exit_event_->restart_timer();
+}
+
+bool PDPServer::process_client_exit() {
+    client_exit_queue_.Swap();
+    while (!client_exit_queue_.Empty()) {
+        const GUID_t guid = client_exit_queue_.FrontAndPop();
+        remove_remote_participant(guid, ParticipantDiscoveryInfo::DROPPED_PARTICIPANT);
+    }
+
+    if (!client_exit_queue_.BothEmpty()) {
+        return true;
+    }
+    return false;
 }
 
 }  // namespace rtps

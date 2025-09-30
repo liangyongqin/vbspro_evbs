@@ -114,6 +114,7 @@ class LookupRequestListener : public vbs::common::ReaderListener, public vbs::co
     void getTypes(Lookup_Request& request);
     void getDependencies(Lookup_Request& request);
     void remoteConfig(Lookup_Request& request);
+    void getDServerInfo(Lookup_Request& request);
 
     //! A pointer to the lookup manager
     LookupManager* tlm_;

@@ -34,7 +34,10 @@ UDSDgramChannelResource::UDSDgramChannelResource(UDSDgramTransportInterface* tra
       socket_(std::move(socket)),
       transport_(transport) {
     std::stringstream ss;
-    ss << "R" << std::hex << std::setw(8) << std::setfill('0') << "path_ " << socket_.local_endpoint().path();
+    std::string path = socket_.local_endpoint().path();
+    std::string display_name = path.length() >= 8 ? path.substr(path.length() - 8) : path;
+
+    ss << "R" << std::hex << std::setw(8) << std::setfill('0') << display_name;
     std::string thread_name(ss.str());
     (void)transport_;
     logInfo(TRANSPORT, "UDSChannelResource CREATE locator" << locator);
@@ -71,7 +74,11 @@ void UDSDgramChannelResource::perform_listen_operation(vbsutil::xmlparser::Locat
     Locator remote_locator;
     logDebug(TRANSPORT, "perform_listen_operation  start listening  ... " << input_locator);
     (void)thread_name;
-    (void)pthread_setname_np(pthread_self(), thread_name.c_str());
+
+    int ret = pthread_setname_np(pthread_self(), thread_name.c_str());
+    if (ret != 0) {
+        logWarning(TRANSPORT, "Failed to set thread name: " << ret << " " << thread_name);
+    }
     // socket()->non_blocking(true);
     // input_locator;
     while (alive()) {

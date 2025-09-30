@@ -96,6 +96,7 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                     }
                     tlm_->wr_infos_[sampe_id].infos.push_back(reply.data.getWriterReaderInfo().infos_);
                     tlm_->wr_infos_[sampe_id].wr_promisers_.set_value(tlm_->wr_infos_[sampe_id].infos);
+                    tlm_->wr_infos_.erase(sampe_id);
                 }
             } break;
             case Statistic_getMatchGuids_Hash: {
@@ -103,6 +104,7 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                 std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
                 if (tlm_->guid_promises_.find(sampe_id) != tlm_->guid_promises_.end()) {
                     tlm_->guid_promises_[sampe_id].set_value(reply.data.getMatchGuids().guids_);
+                    tlm_->guid_promises_.erase(sampe_id);
                 }
             } break;
             case Statistic_getSendInfo_Hash: {
@@ -110,6 +112,7 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                 std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
                 if (tlm_->send_promises_.find(sampe_id) != tlm_->send_promises_.end()) {
                     tlm_->send_promises_[sampe_id].set_value(reply.data.getSendInfo().info_);
+                    tlm_->send_promises_.erase(sampe_id);
                 }
             } break;
             case Statistic_getRecvInfo_Hash: {
@@ -117,6 +120,7 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                 std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
                 if (tlm_->recv_promises_.find(sampe_id) != tlm_->recv_promises_.end()) {
                     tlm_->recv_promises_[sampe_id].set_value(reply.data.getRecvInfo().info_);
+                    tlm_->recv_promises_.erase(sampe_id);
                 }
             } break;
             case Statistic_getWriterReaderQos_Hash: {
@@ -124,6 +128,7 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                 std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
                 if (tlm_->writer_qos_promises_.find(sampe_id) != tlm_->writer_qos_promises_.end()) {
                     tlm_->writer_qos_promises_[sampe_id].set_value(reply.data.getWriterQos().qos_);
+                    tlm_->writer_qos_promises_.erase(sampe_id);
                 }
             } break;
             case Statistic_getMsgBrief_Hash: {
@@ -131,6 +136,7 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                 std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
                 if (tlm_->msg_brief_promises_.find(sampe_id) != tlm_->msg_brief_promises_.end()) {
                     tlm_->msg_brief_promises_[sampe_id].set_value(reply.data.getMsgBreifInfo().guid_msg_briefs_);
+                    tlm_->msg_brief_promises_.erase(sampe_id);
                 }
             } break;
             case Statistic_getProxyInfo_Hash: {
@@ -138,6 +144,7 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                 std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
                 if (tlm_->proxy_info_promises_.find(sampe_id) != tlm_->proxy_info_promises_.end()) {
                     tlm_->proxy_info_promises_[sampe_id].set_value(reply.data.getProxyInfos().proxy_infos_);
+                    tlm_->proxy_info_promises_.erase(sampe_id);
                 }
             } break;
             case Statistic_remoteConfig_Hash: {
@@ -145,6 +152,15 @@ void LookupReplyListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader
                 std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
                 if (tlm_->remote_config_promises_.find(sampe_id) != tlm_->remote_config_promises_.end()) {
                     tlm_->remote_config_promises_[sampe_id].set_value(reply.data.remoteConfig().result_);
+                    tlm_->remote_config_promises_.erase(sampe_id);
+                }
+            } break;
+            case Statistic_getDServerInfo_Hash: {
+                const evbs::ertps::rtps::SampleIdentity& sampe_id = reply.header.requestId;
+                std::lock_guard<std::mutex> lock(tlm_->promise_lock_);
+                if (tlm_->dserver_info_promises_.find(sampe_id) != tlm_->dserver_info_promises_.end()) {
+                    tlm_->dserver_info_promises_[sampe_id].set_value(reply.data.dserverInfo().infos_);
+                    tlm_->dserver_info_promises_.erase(sampe_id);
                 }
             } break;
             case Lookup_getTypeInfo_Hash: {

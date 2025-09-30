@@ -57,7 +57,7 @@ namespace rtps {
 class PDPServer;
 namespace ddb {
 
-using AgentEpMatchNotify = void (*)(uint16_t domain_id, const DiscoveryEndpointInfo& info, bool is_local_writer);
+using AgentEpMatchNotify = void (*)(DomainId_t domain_id, const DiscoveryEndpointInfo& info, bool is_local_writer);
 
 /**
  * Class to manage the discovery data base
@@ -124,9 +124,9 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
      * @return: True if the change was added, false otherwise.
      */
     bool update(CacheChange_t* change, std::string topic_name, const vbsutil::xmlparser::WriterQos& qos,
-                const std::string& type_name = "");
+                const std::string& type_name = "", bool take_locator = false);
     bool update(CacheChange_t* change, std::string topic_name, const vbsutil::xmlparser::ReaderQos& qos,
-                const std::string& type_name = "");
+                const std::string& type_name = "", bool take_locator = false, uint32_t queue_id = 0);
 
     bool update(CacheChange_t* change, const DiscoveryParticipantChangeData& participant_change_data);
 
@@ -242,7 +242,7 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
     // return the cache change of the server
     CacheChange_t* cache_change_own_participant();
 
-    const std::vector<GuidPrefix_t> direct_clients_and_servers();
+    const std::vector<GuidPrefix_t> direct_clients_and_servers(bool is_announce = false);
 
     edds::rtps::LocatorList participant_metatraffic_locators(GuidPrefix_t participant_guid_prefix);
 
@@ -287,6 +287,15 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
     // Return number of updated entities since last call to this same function
     int updates_since_last_checked() { return new_updates_.exchange(0); }
 
+    // Increment the pdp acked counter
+    void increment_pdp_acked_counter() { new_updates_pdp_acked_++; }
+    int get_pdp_acked_counter() { return new_updates_pdp_acked_.load(); }
+    // Return number of updated pdp since last call to this same function
+    int updates_since_last_checked_pdp_acked() { return new_updates_pdp_acked_.exchange(0); }
+
+    bool processing_routine() { return processing_routine_.load(); }
+    void processing_routine(bool v) { processing_routine_.store(v); }
+
     // Check if a participant is stored as local. If the participant does not exist, it returns false
     bool is_participant_local(const GuidPrefix_t& participant_prefix);
 
@@ -308,9 +317,6 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
 
     // Get the participant info by guid_prefix
     bool get_participant_info(const GuidPrefix_t& prefix, DiscoveryParticipantInfo& part_info);
-
-    // Get the server's participant info by guid_prefix
-    bool get_server_info(const GuidPrefix_t& prefix, DiscoveryParticipantInfo& part_info);
 
     // Get the reader info by guid
     bool get_reader_info(const GUID_t& reader_guid, DiscoveryEndpointInfo& reader_info);
@@ -334,9 +340,10 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
 
     void delete_entities_of_participant(const GUID_t& participant_guid);
 
-    void update_participant_by_startTime(const GUID_t& participant_guid);
-
     const std::set<GuidPrefix_t>& get_servers() const { return servers_; }
+
+    GuidPrefix_t is_relevant_participant_repeat(const DiscoveryParticipantInfo& participant_info,
+                                                const std::string& participant_name);
 
  protected:
     // Change a cacheChange by update or new disposal
@@ -357,10 +364,10 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
     void create_participant_from_change_(CacheChange_t* ch, const DiscoveryParticipantChangeData& change_data);
 
     void create_writers_from_change_(CacheChange_t* ch, const std::string& topic_name, const std::string& type_name,
-                                     EndpointQos& qos);
+                                     EndpointQos& qos, bool take_locator = false);
 
     void create_readers_from_change_(CacheChange_t* ch, const std::string& topic_name, const std::string& type_name,
-                                     EndpointQos& qos);
+                                     EndpointQos& qos, bool take_locator = false, uint32_t queue_id = 0);
 
     // Functions related with create_participant_from_change_
 
@@ -530,6 +537,11 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
     // Whether it has been a new entity discovered or updated in this subroutine loop
     std::atomic<int> new_updates_;
 
+    // Whether it has been a new pdp is acked by all the readers in this subroutine loop
+    std::atomic<int> new_updates_pdp_acked_;
+
+    std::atomic<bool> processing_routine_;
+
     // Whether the database is restoring a backup
     std::atomic<bool> processing_backup_;
 
@@ -549,6 +561,10 @@ class DiscoveryDataBase : public ddb::PDPDataFilter<DiscoveryDataBase>,
     PDPServer* pdp_;
 
     static AgentEpMatchNotify agent_ep_match_notify;
+#if !defined(ANDROID) && !defined(_WIN32)
+ private:
+    void dsf_add_peer_id(uint32_t uuid, uint32_t peer_id, const std::string& topic_name) const;
+#endif
 };
 
 } /* namespace ddb */

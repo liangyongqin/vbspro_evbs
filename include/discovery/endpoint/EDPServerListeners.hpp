@@ -65,9 +65,11 @@ class EDPServerPUBListener : public EDPBasePUBListener {
     bool get_writer_proxy_topic_name(GUID_t auxGUID, std::string& topic_name, std::string& type_name);
 
     void notify_discoverydatabase(std::string topic_name, std::string type_name, RTPSReader* reader,
-                                  CacheChange_t* change, const vbsutil::xmlparser::WriterQos& qos);
+                                  CacheChange_t* change, const vbsutil::xmlparser::WriterQos& qos,
+                                  bool take_locator = false);
 
-    void continue_with_writer(RTPSReader* reader, CacheChange_t* change, vbsutil::xmlparser::WriterQos& qos);
+    void continue_with_writer(RTPSReader* reader, CacheChange_t* change, vbsutil::xmlparser::WriterQos& qos,
+                              bool take_locator);
 
     //! Pointer to the EDPServer
     EDPServer* sedp_;
@@ -101,9 +103,11 @@ class EDPServerSUBListener : public EDPBaseSUBListener {
     bool get_reader_proxy_topic_name(GUID_t auxGUID, std::string& topic_name, std::string& type_name);
 
     void notify_discoverydatabase(std::string topic_name, std::string type_name, RTPSReader* reader,
-                                  CacheChange_t* change, const vbsutil::xmlparser::ReaderQos& qos);
+                                  CacheChange_t* change, const vbsutil::xmlparser::ReaderQos& qos,
+                                  bool take_locator = false, uint32_t queue_id = 0);
 
-    void continue_with_reader(RTPSReader* reader, CacheChange_t* change, vbsutil::xmlparser::ReaderQos& qos);
+    void continue_with_reader(RTPSReader* reader, CacheChange_t* change, vbsutil::xmlparser::ReaderQos& qos,
+                              bool take_locator, uint32_t queue_id);
 
     //! Pointer to the EDPServer
     EDPServer* sedp_;

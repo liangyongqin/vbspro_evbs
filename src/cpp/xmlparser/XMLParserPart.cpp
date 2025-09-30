@@ -85,6 +85,27 @@ std::string XMLErrorToString(tinyxml2::XMLError error) {
 
 std::vector<std::string> XMLParserpart::parsed_profiles_;
 std::vector<std::unordered_multimap<std::string, std::string>> XMLParserpart::parsed_consumers_;
+#if HAVE_SECURITY
+std::atomic<bool> XMLParserpart::enable_security_ = true;
+std::atomic<bool> XMLParserpart::enforce_security_ = false;
+
+bool XMLParserpart::is_security_enabled() {
+    return enable_security_.load();
+}
+
+void XMLParserpart::set_security(bool enable) {
+    enable_security_.store(enable);
+}
+
+bool XMLParserpart::is_enforcing() {
+    return enforce_security_.load();
+}
+
+void XMLParserpart::set_enforce(bool enable) {
+    set_security(true);
+    enforce_security_.store(enable);
+}
+#endif
 
 // 使用unordered_multimap计数每个元素名和文本的出现
 void CountElements(tinyxml2::XMLElement* element, std::unordered_multimap<std::string, std::string>& elementsMap) {
@@ -207,6 +228,26 @@ XMLP_ret XMLParserpart::parseXML(tinyxml2::XMLDocument& xmlDoc, up_base_node_t& 
                 }
                 logDebug(XMLPARSER, "basexml name is:'" << name << "' ");
                 ret = XMLProfileManagerPart::loadXMLFile(name);
+#if HAVE_SECURITY
+            } else if (strcmp(tag, xmlString::SECURITY) == 0) {
+                const char* text = node->GetText();
+                if (text != nullptr) {
+                    std::string security;
+                    security.resize(strlen(text));
+                    // convert to lowercase
+                    std::transform(text, text + security.size(), security.begin(),
+                                   [](unsigned char c) { return std::tolower(c); });
+                    if (security == "false") {
+                        set_security(false);
+                    } else if (security == "true") {
+                        set_security(true);
+                    } else if (security == "enforcing") {
+                        set_enforce(true);
+                    } else if (security == "permissive") {
+                        set_enforce(false);
+                    }
+                }
+#endif
             } else {
                 elogError(XMLPARSER, RetCode_t::RETCODE_BAD_PARAMETER, "xmlpart, Not expected tag: '" << tag << "'");
                 ret = XMLP_ret::XML_ERROR;
@@ -320,7 +361,7 @@ XMLP_ret XMLParserpart::parseXMLSharedQueueTransportData(tinyxml2::XMLElement* p
                 }
                 try {
                     size_t pos;
-                    uint64_t res = std::stoul(str2, &pos);
+                    uint64_t res = std::stoull(str2, &pos);
                     if ((res > std::numeric_limits<uint32_t>::max()) || (pos < str2.size())) {
                         elogError(XMLPARSER, RetCode_t::RETCODE_ERROR,
                                   "queue_size's value: " << str2 << " is invalid conversion error");
@@ -442,33 +483,37 @@ XMLP_ret XMLParserpart::parseLogConfig(tinyxml2::XMLElement* p_root) {
                     Log::ClearConsumers();
                 }
             } else if (strcmp(tag, xmlString::LEVEL) == 0) {
+                static uint32_t log_level_by_xml = Log::Kind::Error;
                 std::string auxLevel = p_element->GetText();
                 if (std::strcmp(auxLevel.c_str(), xmlString::XML_ERROR) == 0) {
-                    Log::SetVerbosity(Log::Kind::Error);
+                    log_level_by_xml |= Log::Kind::Error;
                 } else if (std::strcmp(auxLevel.c_str(), xmlString::XML_WARNING) == 0) {
-                    Log::SetVerbosity(Log::Kind::Warning);
+                    log_level_by_xml |= Log::Kind::Warning;
                 } else if (std::strcmp(auxLevel.c_str(), xmlString::XML_INFO) == 0) {
-                    Log::SetVerbosity(Log::Kind::Info);
+                    log_level_by_xml |= Log::Kind::Info;
                 } else if (std::strcmp(auxLevel.c_str(), xmlString::XML_EVENT) == 0) {
-                    Log::SetVerbosity(Log::Kind::Event);
+                    log_level_by_xml |= Log::Kind::Event;
                 } else if (std::strcmp(auxLevel.c_str(), xmlString::DEBUG_) == 0) {
-                    Log::SetVerbosity(Log::Kind::Debug);
+                    log_level_by_xml |= Log::Kind::Debug;
                 } else if (auxLevel.find(xmlString::XML_INFO) != std::string::npos &&
                            auxLevel.find(xmlString::XML_EVENT) != std::string::npos) {
-                    Log::SetVerbosity(Log::Kind::Info | Log::Kind::Event);
+                    log_level_by_xml |= Log::Kind::Info | Log::Kind::Event;
                 } else if (auxLevel.find(xmlString::XML_WARNING) != std::string::npos &&
                            auxLevel.find(xmlString::XML_EVENT) != std::string::npos) {
-                    Log::SetVerbosity(Log::Kind::Warning | Log::Kind::Event);
+                    log_level_by_xml |= Log::Kind::Warning | Log::Kind::Event;
                 } else if (auxLevel.find(xmlString::XML_ERROR) != std::string::npos &&
                            auxLevel.find(xmlString::XML_EVENT) != std::string::npos) {
-                    Log::SetVerbosity(Log::Kind::Error | Log::Kind::Event);
+                    log_level_by_xml |= Log::Kind::Error | Log::Kind::Event;
                 } else if (auxLevel.find(xmlString::DEBUG_) != std::string::npos &&
                            auxLevel.find(xmlString::XML_EVENT) != std::string::npos) {
-                    Log::SetVerbosity(Log::Kind::Debug | Log::Kind::Event);
+                    log_level_by_xml |= Log::Kind::Debug | Log::Kind::Event;
                 } else {
                     elogError(XMLPARSER, RetCode_t::RETCODE_BAD_PARAMETER,
                               "Not expected level: '" << auxLevel.c_str() << "'");
                     ret = XMLP_ret::XML_ERROR;
+                }
+                if (ret != XMLP_ret::XML_ERROR) {
+                    Log::SetVerbosity(log_level_by_xml);
                 }
             } else if (std::strcmp(tag, xmlString::LATENCY_THRESHOLD) == 0) {
                 uint64_t latencyThreshold = 0;
@@ -713,6 +758,8 @@ XMLP_ret XMLParserpart::parseXMLConsumer(tinyxml2::XMLElement& consumer) {
             std::string categoryFilter = "";
             vbsutil::elog::FileConsumer::SaveMode savemode = vbsutil::elog::FileConsumer::SaveMode::BACKUP;
             uint32_t rotateFileCout = vbsutil::elog::FileConsumer::rotateFileCout_;  // default
+            bool uploadFormat = false;
+            std::string nodeName = "";
 
             tinyxml2::XMLElement* property = consumer.FirstChildElement(xmlString::PROPERTY);
             if (nullptr == property) {
@@ -790,6 +837,27 @@ XMLP_ret XMLParserpart::parseXMLConsumer(tinyxml2::XMLElement& consumer) {
                                           "savemode value cannot be found for " << classStr << " log consumer.");
                                 ret = XMLP_ret::XML_NOK;
                             }
+                        } else if (std::strcmp(s.c_str(), "uploadformat") == 0) {
+                            if ((nullptr != (p_auxValue = property->FirstChildElement(xmlString::VALUE))) &&
+                                (nullptr != p_auxValue->GetText())) {
+                                std::string auxBool = p_auxValue->GetText();
+                                if (std::strcmp(auxBool.c_str(), "TRUE") == 0) {
+                                    uploadFormat = true;
+                                }
+                            } else {
+                                elogError(XMLPARSER, RetCode_t::RETCODE_BAD_PARAMETER,
+                                          "uploadformat value cannot be found for " << classStr << " log consumer.");
+                                ret = XMLP_ret::XML_NOK;
+                            }
+                        } else if (std::strcmp(s.c_str(), "nodename") == 0) {
+                            if ((nullptr != (p_auxValue = property->FirstChildElement(xmlString::VALUE))) &&
+                                (nullptr != p_auxValue->GetText())) {
+                                nodeName = p_auxValue->GetText();
+                            } else {
+                                elogError(XMLPARSER, RetCode_t::RETCODE_BAD_PARAMETER,
+                                          "nodename value cannot be found for " << classStr << " log consumer.");
+                                ret = XMLP_ret::XML_NOK;
+                            }
                         } else {
                             elogError(XMLPARSER, RetCode_t::RETCODE_BAD_PARAMETER,
                                       "Unknown property " << s << " in " << classStr << " log consumer.");
@@ -799,7 +867,7 @@ XMLP_ret XMLParserpart::parseXMLConsumer(tinyxml2::XMLElement& consumer) {
                     property = property->NextSiblingElement(xmlString::PROPERTY);
                 }
 
-                FileConsumer* log_consumer = new FileConsumer(outputFile, append, maxFileSize);
+                FileConsumer* log_consumer = new FileConsumer(outputFile, append, maxFileSize, uploadFormat, nodeName);
                 log_consumer->SetSaveMode(savemode);
                 log_consumer->SetRotateNum(rotateFileCout);
                 log_consumer->SetCategoryFilter(std::move(categoryFilter));

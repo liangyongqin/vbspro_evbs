@@ -79,6 +79,9 @@ struct ParticipantSecurityAttributes;
  * @ingroup SECURITY_MODULE
  */
 class SecurityManager : private WriterListener {
+    static constexpr std::size_t PARTICIPANT_STATELESS_MESSAGE_PAYLOAD_DEFAULT_SIZE = 10240;
+    static constexpr std::size_t PARTICIPANT_VOLATILE_MESSAGE_PAYLOAD_DEFAULT_SIZE = 1024;
+
  public:
     /**
      * SecurityManager constructor
@@ -298,9 +301,17 @@ class SecurityManager : private WriterListener {
 
     void set_shared_key(const GuidPrefix_t& peer, const std::vector<uint8_t>& key);
 
+    std::pair<uint32_t, uint32_t> compute_authtoken(const GuidPrefix_t& src, const GuidPrefix_t& dst, uint64_t seq,
+                                                    security::AuthToken& token, const std::vector<uint8_t>& key,
+                                                    bool psk);
+
+    void insert_local_token(const GuidPrefix_t& key, uint32_t expected_token);
+
+    void insert_remote_token(const GuidPrefix_t& key, uint32_t expected_token);
+
     uint32_t get_authtoken(const GuidPrefix_t& src, const GuidPrefix_t& dst, uint64_t seq);
 
-    bool checkAuthToken(const GUID_t& fromGUID, const GUID_t& toGUID, uint64_t seq, uint32_t auth_token) const;
+    bool checkAuthToken(const GUID_t& fromGUID, const GUID_t& toGUID, uint64_t seq, uint32_t auth_token);
 
     void removeRemoteAuthToken(const GUID_t& to_remove) const;
 
@@ -308,11 +319,11 @@ class SecurityManager : private WriterListener {
 
     mutable vbs::shared_mutex local_token_mtx_;
 
-    mutable std::map<GuidPrefix_t, security::AuthToken> local_auth_tokens_;
+    mutable std::unordered_map<GuidPrefix_t, security::AuthToken> local_auth_tokens_;
 
     mutable vbs::shared_mutex remote_token_mtx_;
 
-    mutable std::map<GuidPrefix_t, security::AuthToken> remote_auth_tokens_;
+    mutable std::unordered_map<GuidPrefix_t, security::AuthToken> remote_auth_tokens_;
 
     mutable bool is_client = false;
 
@@ -369,7 +380,13 @@ class SecurityManager : private WriterListener {
                   auth_status_(auth.auth_status_),
                   expected_sequence_number_(auth.expected_sequence_number_),
                   change_sequence_number_(std::move(auth.change_sequence_number_)),
-                  event_(std::move(auth.event_)) {}
+                  event_(std::move(auth.event_)) {
+                auth.identity_handle_ = nullptr;
+                auth.handshake_handle_ = nullptr;
+                auth.auth_status_ = AUTHENTICATION_NOT_AVAILABLE;
+                auth.expected_sequence_number_ = 0;
+                auth.change_sequence_number_ = SequenceNumber_t::unknown();
+            }
 
             int32_t handshake_requests_sent_;
 
@@ -812,7 +829,7 @@ class SecurityManager : private WriterListener {
     HistoryAttributes participant_volatile_message_secure_hattr_;
     std::shared_ptr<vbs::common::ITopicPayloadPool> participant_volatile_message_secure_pool_;
 
-    std::map<GuidPrefix_t, std::vector<uint8_t>> shared_keys_;
+    std::unordered_map<GuidPrefix_t, std::vector<uint8_t>> shared_keys_;
 };
 
 }  // namespace security

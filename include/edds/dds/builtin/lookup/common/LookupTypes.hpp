@@ -32,6 +32,8 @@
 #include <edds/rtps/common/LocatorSelectorEntry.hpp>
 #include <elog/statistics/Statistics.hpp>
 #include <typeinfo>
+#include <discovery/database/DiscoveryParticipantInfo.hpp>
+#include <discovery/database/DiscoveryEndpointInfo.hpp>
 
 namespace evbs {
 namespace edds {
@@ -53,6 +55,7 @@ const int32_t Statistic_getWriterReaderQos_Hash = static_cast<int32_t>(0x4000100
 const int32_t Statistic_getMsgBrief_Hash = static_cast<int32_t>(0x40001006);
 const int32_t Statistic_getProxyInfo_Hash = static_cast<int32_t>(0x40001007);
 const int32_t Statistic_remoteConfig_Hash = static_cast<int32_t>(0x40001008);
+const int32_t Statistic_getDServerInfo_Hash = static_cast<int32_t>(0x40001009);
 
 enum StatisticEntityType : uint8_t { STATICTIC_ENTITY_WRITER, STATICTIC_ENTITY_READER };
 
@@ -359,6 +362,19 @@ struct Lookup_remoteConfig_Result {
     uint32_t result_ = 0;
 };
 
+struct Lookup_getDServerInfo_Result {
+    std::string infos_;
+
+    RTPS_DllAPI static size_t getCdrSerializedSize(const Lookup_getDServerInfo_Result& data,
+                                                   size_t current_alignment = 0) {
+        return 4 + data.infos_.size() + vbsutil::ecdr::Cdr::alignment(current_alignment, 4U);
+    }
+
+    RTPS_DllAPI void serialize(vbsutil::ecdr::Cdr& cdr) const { cdr << infos_; }
+
+    RTPS_DllAPI void deserialize(vbsutil::ecdr::Cdr& cdr) { cdr >> infos_; }
+};
+
 class Lookup_Call {
  public:
     RTPS_DllAPI Lookup_Call();
@@ -465,6 +481,10 @@ class Lookup_Return {
 
     RTPS_DllAPI const Lookup_remoteConfig_Result& remoteConfig() const;
 
+    RTPS_DllAPI void dserverInfo(const Lookup_getDServerInfo_Result& _dserverInfo);
+
+    RTPS_DllAPI const Lookup_getDServerInfo_Result& dserverInfo() const;
+
     RTPS_DllAPI static size_t getCdrSerializedSize(const Lookup_Return& data, size_t current_alignment = 0);
 
     RTPS_DllAPI void serialize(vbsutil::ecdr::Cdr& cdr) const;
@@ -487,6 +507,7 @@ class Lookup_Return {
     Lookup_getMsgBrief_Result m_getMsgBriefInfo;
     Lookup_getProxyInfos_Result m_getProxyInfos;
     Lookup_remoteConfig_Result m_remoteConfig;
+    Lookup_getDServerInfo_Result m_dserverInfo;
 };
 
 template <typename MsgType>
@@ -535,10 +556,10 @@ class Lookup_TypeSupport /*: public TypeSupport*/ {
             (void)ser.serialize_encapsulation();
             type->serialize(ser);  // Serialize the object:
         } catch (vbsutil::ecdr::exception::Exception& e) {
-            elogWarning(STATISTIC_LOOKUP, typeid(Type).name() << " serialize fail:" << e.what());
+            elogWarning(STATISTIC_LOOKUP, typeid(Type).name()
+                                              << " serialize fail:" << e.what() << " length " << payload->max_size);
             return false;
         }
-
         payload->length = static_cast<uint32_t>(ser.getSerializedDataLength());  // Get the serialized length
         return true;
     }
@@ -556,7 +577,8 @@ class Lookup_TypeSupport /*: public TypeSupport*/ {
             payload->encapsulation = deser.endianness() == vbsutil::ecdr::Cdr::BIG_ENDIANNESS ? CDR_BE : CDR_LE;
             p_type->deserialize(deser);  // Deserialize the object:
         } catch (vbsutil::ecdr::exception::Exception& e) {
-            elogWarning(STATISTIC_LOOKUP, typeid(Type).name() << " deserialize fail:" << e.what());
+            elogWarning(STATISTIC_LOOKUP, typeid(Type).name()
+                                              << " deserialize fail:" << e.what() << " length " << payload->length);
             return true;
         }
 

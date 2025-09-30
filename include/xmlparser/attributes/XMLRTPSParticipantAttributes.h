@@ -206,13 +206,13 @@ class DiscoverySettings {
      * Lease Duration of the RTPSParticipant,
      * indicating how much time remote RTPSParticipants should consider this RTPSParticipant alive.
      */
-    Duration_t leaseDuration = {100, 0U};
+    Duration_t leaseDuration = {10, 0U};
 
     /**
      * The period for the RTPSParticipant to send its Discovery Message to all other discovered
      * RTPSParticipants as well as to all Multicast ports.
      */
-    Duration_t leaseDuration_announcementperiod = {30, 0U};
+    Duration_t leaseDuration_announcementperiod = {3, 0U};
 
     //! Initial announcements configuration
     InitialAnnouncementConfig initial_announcements;
@@ -225,7 +225,7 @@ class DiscoverySettings {
      *  send its Discovery Message to its servers
      *  check for EDP endpoints matching
      */
-    Duration_t discoveryServer_client_syncperiod = {0, 50U * 1000000U};  // 50 milliseconds
+    Duration_t discoveryServer_client_syncperiod = {0, 200U * 1000000U};  // 200 milliseconds
 
     //! Discovery Server initial connections, needed if `discoveryProtocol` = CLIENT | SUPER_CLIENT | SERVER | BACKUP
     LocatorList m_DiscoveryServers;

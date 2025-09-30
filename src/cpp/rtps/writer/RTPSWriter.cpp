@@ -126,7 +126,6 @@ void RTPSWriter::init(const std::shared_ptr<IPayloadPool>& payload_pool,
     mp_history->payload_pool_ = payload_pool;
     mp_history->change_pool_ = change_pool;
     flow_controller_->register_writer(this);
-
     logDebug(RTPS_WRITER, "RTPSWriter created");
 }
 
@@ -143,16 +142,25 @@ RTPSWriter::~RTPSWriter() {
 
 void RTPSWriter::deinit() {
     // First, unregister changes from FlowController. This action must be protected.
+    std::vector<CacheChange_t*> changes_to_release;
     {
         std::lock_guard<RecursiveTimedMutex> guard(mp_history->getMutex());
-        for (auto it = mp_history->changesBegin(); it != mp_history->changesEnd(); ++it) {
-            flow_controller_->remove_change(*it);
-            mp_history->release_change_nts(*it);
+        for (auto it = mp_history->changesBegin(); it != mp_history->changesEnd();) {
+            CacheChange_t* change = *it;
+            it = mp_history->remove_change(it, false);
+            changes_to_release.push_back(change);
         }
-        mp_history->clear_changes();
+    }
+
+    for (auto change : changes_to_release) {
+        flow_controller_->remove_change(change);
     }
 
     flow_controller_->unregister_writer(this);
+
+    for (auto change : changes_to_release) {
+        mp_history->safe_release_cache(change);
+    }
 }
 
 bool RTPSWriter::set_listener(WriterListener* const listener) {

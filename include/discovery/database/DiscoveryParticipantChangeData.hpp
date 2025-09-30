@@ -27,11 +27,13 @@
 
 #include <nlohmann/json.hpp>
 #include <discovery/database/backup/SharedBackupFunctions.hpp>
+#include <deps/type/TypesBase.h>
 
 #include <iomanip>
 #include <sstream>
 #include <string>
 
+using vbs::common::types::DomainId_t;
 using vbsutil::xmlparser::c_RTPSTimeInfinite;
 using vbsutil::xmlparser::c_RTPSTimeInvalid;
 using vbsutil::xmlparser::c_RTPSTimeZero;
@@ -90,7 +92,7 @@ class DiscoveryParticipantChangeData {
         : metatraffic_locators_(RemoteLocatorList(5, 1)), transport_type_(TransportTypeKind::TRANSPORT_TYPE_AUTO) {}
 
     DiscoveryParticipantChangeData(RemoteLocatorList metatraffic_locators, bool is_client, bool is_local,
-                                   bool is_simple, bool is_compatible, uint16_t domain,
+                                   bool is_simple, bool is_mvbs, bool is_compatible, uint16_t domain,
                                    const string_255& participant_name, Time_t start_time, Time_t announce,
                                    TransportTypeKind transport_type)
         : metatraffic_locators_(metatraffic_locators),
@@ -98,6 +100,7 @@ class DiscoveryParticipantChangeData {
           is_superclient_(false),
           is_local_(is_local),
           is_simple_(is_simple),
+          is_mvbs_(is_mvbs),
           is_compatible_(is_compatible),
           domain_id_(domain),
           participant_name_(participant_name),
@@ -111,7 +114,7 @@ class DiscoveryParticipantChangeData {
     }
 
     DiscoveryParticipantChangeData(RemoteLocatorList metatraffic_locators, bool is_client, bool is_local,
-                                   bool is_simple, bool is_compatible, uint16_t domain,
+                                   bool is_simple, bool is_mvbs, bool is_compatible, uint16_t domain,
                                    const string_255& participant_name, const std::string& start_time,
                                    const int64_t& announce, const TransportTypeKind transport_type)
         : metatraffic_locators_(metatraffic_locators),
@@ -119,6 +122,7 @@ class DiscoveryParticipantChangeData {
           is_superclient_(false),
           is_local_(is_local),
           is_simple_(is_simple),
+          is_mvbs_(is_mvbs),
           is_compatible_(is_compatible),
           domain_id_(domain),
           participant_name_(participant_name),
@@ -128,14 +132,15 @@ class DiscoveryParticipantChangeData {
     }
 
     DiscoveryParticipantChangeData(RemoteLocatorList metatraffic_locators, bool is_client, bool is_local,
-                                   bool is_simple, bool is_compatible, bool is_superclient, uint16_t domain,
-                                   const string_255& participant_name, Time_t start_time, Time_t announce,
-                                   TransportTypeKind transport_type)
+                                   bool is_simple, bool is_mvbs, bool is_compatible, bool is_superclient,
+                                   uint16_t domain, const string_255& participant_name, Time_t start_time,
+                                   Time_t announce, TransportTypeKind transport_type)
         : metatraffic_locators_(metatraffic_locators),
           is_client_(is_client),
           is_superclient_(is_superclient),
           is_local_(is_local),
           is_simple_(is_simple),
+          is_mvbs_(is_mvbs),
           is_compatible_(is_compatible),
           domain_id_(domain),
           participant_name_(participant_name),
@@ -154,13 +159,13 @@ class DiscoveryParticipantChangeData {
 
     bool is_local() const { return is_local_; }
 
-    void set_local(bool is_local) { is_local_ = is_local; }
-
     bool is_simple() const { return is_simple_; }
+
+    bool is_mvbs() const { return is_mvbs_; }
 
     bool is_compatible() const { return is_compatible_; }
 
-    uint16_t domain_id() const { return domain_id_; }
+    DomainId_t domain_id() const { return domain_id_; }
 
     RemoteLocatorList metatraffic_locators() const { return metatraffic_locators_; }
 
@@ -177,6 +182,7 @@ class DiscoveryParticipantChangeData {
         j["is_superclient"] = is_superclient_;
         j["is_local"] = is_local_;
         j["is_simple"] = is_simple_;
+        j["is_mvbs"] = is_mvbs_;
         j["is_compatible"] = is_compatible_;
         j["domain_id"] = domain_id_;
         j["participant_name"] = object_to_string(participant_name_);
@@ -205,8 +211,9 @@ class DiscoveryParticipantChangeData {
     // Whether this participant (CLIENT OR SERVER) is a client of this server
     bool is_local_ = false;
     bool is_simple_ = false;
+    bool is_mvbs_ = false;
     bool is_compatible_ = false;
-    uint16_t domain_id_ = 0;
+    DomainId_t domain_id_ = 0;
     string_255 participant_name_;
     Time_t start_time_;
     TransportTypeKind transport_type_;

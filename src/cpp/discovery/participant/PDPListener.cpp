@@ -103,6 +103,13 @@ void PDPListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* sub_re
             change->instanceHandle = temp_participant_data_.m_key;
             guid = temp_participant_data_.m_guid;
 
+            // For dynamic GUIDs without PID_HOSTID_PID_INFO, extract host_id and pid from the GUID.
+            if (!guid.guidPrefix.is_guid_static() && temp_participant_data_.m_hostId == 0 &&
+                temp_participant_data_.m_pid == 0) {
+                temp_participant_data_.m_hostId = guid.guidPrefix.get_host_id();
+                temp_participant_data_.m_pid = guid.guidPrefix.get_process_id();
+            }
+
             if (parent_pdp_->getRTPSParticipant()->is_participant_ignored(guid.guidPrefix)) {
                 logDebug(RTPS_PDP, writer_guid << " Ignore participant: " << guid.guidPrefix << ".");
                 return;

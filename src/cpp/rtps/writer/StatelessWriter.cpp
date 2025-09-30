@@ -57,6 +57,7 @@
 
 #include <StaticTracepoint.h>
 #include <tracepoint/TracePointManager.hpp>
+#include <deps/common/SystemInfo.hpp>
 
 #define SEC(name) __attribute__((section(name), used))
 unsigned short ertps_ertps_less_writer_udp_send_semaphore SEC(".probes");
@@ -106,7 +107,7 @@ void usdt_in_stateless_writer(CacheChange_t* change, const std::string& topic_na
                             src_ip,  dst_ip,    mask_len,    vbsutil::tracepoint::ROLE_PUB};
                         unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
                         FOLLY_SDT_WITH_SEMAPHORE4(ertps, ertps_less_writer_udp_send, usdt_msg_addr, topic_name.c_str(),
-                                      serialized_data, data_size);
+                                                  serialized_data, data_size);
                     }
                 }
             }
@@ -137,7 +138,7 @@ using namespace vbs::common;
 namespace evbs {
 namespace ertps {
 namespace rtps {
-
+using edds::rtps::ExternalLocatorsProcessor::filter_remote_locators;
 /**
  * Loops over all the readers in the vector, applying the given routine.
  * The loop continues until the result of the routine is true for any reader
@@ -449,7 +450,6 @@ bool StatelessWriter::wait_for_acknowledgement(const SequenceNumber_t& seq,
  *	MATCHED_READER-RELATED METHODS
  */
 bool StatelessWriter::matched_reader_add(ReaderProxyData& rdata) {
-    using edds::rtps::ExternalLocatorsProcessor::filter_remote_locators;
 
     std::unique_lock<RecursiveTimedMutex> guard(mp_mutex);
     std::unique_lock<LocatorSelectorSender> locator_selector_guard(locator_selector_);
@@ -458,17 +458,14 @@ bool StatelessWriter::matched_reader_add(ReaderProxyData& rdata) {
 #ifdef INTRA_PROCESS_ENABLE
     if (for_matched_readers(matched_local_readers_, matched_remote_readers_, [this, &rdata](ReaderLocator& reader) {
 #else
-    if (for_matched_readers(matched_remote_readers_, [this, &rdata](ReaderLocator& reader) {
+    ReaderLocator* found_reader = nullptr;
+    if (for_matched_readers(matched_remote_readers_, [this, &rdata, &found_reader](ReaderLocator& reader) {
 #endif
             if (reader.remote_guid() == rdata.guid()) {
                 logDebug(RTPS_WRITER, "Topic " << getTopicName()
                                                << " attempting to add existing reader, updating information."
                                                << " remote guid:" << rdata.guid());
-                if (reader.update(rdata.remote_locators().unicast, rdata.remote_locators().multicast)) {
-                    filter_remote_locators(*reader.general_locator_selector_entry(), m_att.external_unicast_locators,
-                                           m_att.ignore_non_matching_locators);
-                    update_reader_info(true);
-                }
+                found_reader = &reader;
                 return true;
             }
             return false;
@@ -486,10 +483,15 @@ bool StatelessWriter::matched_reader_add(ReaderProxyData& rdata) {
             rinfo.topicKind(rdata.topicKind());
             rinfo.reliabilityKind(ReliabilityKind_t::BEST_EFFORT);
             rinfo.type_plain(rdata.type_plain());
+            rinfo.host_id(rdata.get_host_id());
+            rinfo.process_id(rdata.get_pid());
 
+            uint16_t local_host_id = m_guid.guidPrefix.is_guid_static() ? vbs::SystemInfo::instance().host_id()
+                                                                        : m_guid.guidPrefix.get_host_id();
             for (auto loc : rdata.remote_locators().unicast) {
                 //本机之间通信，只上报SHM类型locator
-                if (loc.kind == LOCATOR_KIND_DSF && m_guid.is_on_same_host_as(rdata.guid())) {
+                if (loc.kind == LOCATOR_KIND_DSF &&
+                    m_guid.is_on_same_host_as(local_host_id, rdata.guid(), rdata.get_host_id())) {
                     rinfo.set_locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_DSF);
                     rinfo.locator(loc);
                     break;
@@ -500,11 +502,25 @@ bool StatelessWriter::matched_reader_add(ReaderProxyData& rdata) {
                 }
             }
 
+            mp_listener->on_reader_discovery(READER_DISCOVERY_STATUS::CHANGED_QOS_READER, rdata.guid(), rinfo);
+            // get_matched_status()的保障已经正常通信的实体间不更新locator信息，例如：本地writer和本地reader通过SHM通信，
+            // 远端reader上线，本地writer会创建udp transport，然后远端writer上线，本地reader会更新edp携带udp，这时
+            // 本地writer和本地reader会通过udp进行通信
+            // locator类型为DSF时，直接进行处理，是因为simple模式初始edp默认带udp locator，如果发现是域内通信，第二个edp
+            // 只携带dsf locator，所以需要进行过滤更新
+            if (!rinfo.get_matched_status() &&
+                ((!rdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP) &&
+                  rinfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP)) ||
+                 (!rdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS) &&
+                  rinfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS)) ||
+                 rinfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_DSF))) {
+                FilterReaderLocators(rdata, found_reader);
+            }
+
             if (!this->m_guid.is_builtin()) {
                 elogInfo(RTPS_WRITER, "Remote reader locator when CHANGED_QOS_READER: " << rdata.remote_locators()
                                                                                         << " guid: " << rdata.guid());
             }
-            mp_listener->on_reader_discovery(READER_DISCOVERY_STATUS::CHANGED_QOS_READER, rdata.guid(), rinfo);
         }
         return false;
     }
@@ -564,6 +580,8 @@ bool StatelessWriter::matched_reader_add(ReaderProxyData& rdata) {
         rinfo.topicKind(rdata.topicKind());
         rinfo.reliabilityKind(ReliabilityKind_t::BEST_EFFORT);
         rinfo.type_plain(rdata.type_plain());
+        rinfo.host_id(rdata.get_host_id());
+        rinfo.process_id(rdata.get_pid());
 
         for (auto loc : rdata.remote_locators().unicast) {
             if (loc.kind == LOCATOR_KIND_DSF) {
@@ -578,24 +596,14 @@ bool StatelessWriter::matched_reader_add(ReaderProxyData& rdata) {
 
         mp_listener->on_reader_discovery(READER_DISCOVERY_STATUS::DISCOVERED_READER, rdata.guid(), rinfo);
 
-        //补充转换和过滤udp locator
-        if (!rdata.is_filtered() && rinfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP)) {
-            LocatorList tmp_unicast;
-            for (auto loc : rdata.remote_locators().unicast) {
-                Locator_t temp_locator;
-                if (mp_RTPSParticipant->network_factory()->transform_remote_locator(
-                        mp_RTPSParticipant->get_transport_name(), loc, temp_locator) &&
-                    mp_RTPSParticipant->is_valid_remote_locator(loc)) {
-                    tmp_unicast.push_back(temp_locator);
-                }
-            }
-            rdata.set_announced_unicast_locators(tmp_unicast);
-            if (newReader->update(rdata.remote_locators().unicast, rdata.remote_locators().multicast)) {
-                filter_remote_locators(*newReader->general_locator_selector_entry(), m_att.external_unicast_locators,
-                                       m_att.ignore_non_matching_locators);
-                update_reader_info(true);
-            }
+        //补充转换和过滤udp 或 uds locator
+        if ((!rdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP) &&
+             rinfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP)) ||
+            (!rdata.is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS) &&
+             rinfo.locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS))) {
+            FilterReaderLocators(rdata, newReader);
         }
+
         if (!this->m_guid.is_builtin()) {
             elogInfo(RTPS_WRITER, "Remote reader locator when DISCOVERED_READER: " << rdata.remote_locators()
                                                                                    << " guid: " << rdata.guid());
@@ -904,6 +912,35 @@ bool StatelessWriter::history_adjustment() {
     mem_watermark = mem_watermark / 2;
     mem_watermark = mem_watermark > 1 ? mem_watermark : 1;
     return payload_pool_->free_payload(mem_watermark);
+}
+
+void StatelessWriter::FilterReaderLocators(ReaderProxyData& rdata, ReaderLocator* reader) {
+    LocatorList tmp_unicast;
+    for (auto loc : rdata.remote_locators().unicast) {
+        Locator_t temp_locator;
+        vbs::RemoteEndpointInfo::LocatorType locator_type;
+        if (loc.kind == LOCATOR_KIND_UDS) {
+            locator_type = vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS;
+        } else if (loc.kind == LOCATOR_KIND_UDPv4) {
+            locator_type = vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP;
+        } else if (loc.kind == LOCATOR_KIND_DSF) {
+            tmp_unicast.push_back(loc);
+            continue;
+        }
+        if ((this->m_guid.is_builtin() || mp_RTPSParticipant->registed_user_transport(locator_type)) &&
+            mp_RTPSParticipant->network_factory()->transform_remote_locator(mp_RTPSParticipant->get_transport_name(),
+                                                                            loc, temp_locator) &&
+            mp_RTPSParticipant->is_valid_remote_locator(loc)) {
+            tmp_unicast.push_back(temp_locator);
+        }
+    }
+    rdata.set_announced_unicast_locators(tmp_unicast);
+
+    (void)reader->update(rdata.remote_locators().unicast, rdata.remote_locators().multicast);
+    filter_remote_locators(*reader->general_locator_selector_entry(), m_att.external_unicast_locators,
+                           m_att.ignore_non_matching_locators);
+
+    update_reader_info(true);
 }
 
 } /* namespace rtps */

@@ -118,7 +118,9 @@ ParticipantProxyData::ParticipantProxyData(const ParticipantProxyData& pdata)
       m_hostName(pdata.m_hostName),
       transport_type(pdata.transport_type),
       isCompatible(pdata.isCompatible),
-      lease_duration_(pdata.lease_duration_) {
+      lease_duration_(pdata.lease_duration_),
+      m_hostId(pdata.m_hostId),
+      m_pid(pdata.m_pid) {
 }
 
 ParticipantProxyData::~ParticipantProxyData() {
@@ -224,6 +226,10 @@ uint32_t ParticipantProxyData::get_serialized_size(bool include_encapsulation) c
     if (isCompatible) {
         // PID_COMPATIBLE
         ret_val += 4U + PARAMETER_BOOL_LENGTH;
+    }
+    if (m_guid.guidPrefix.is_guid_static()) {
+        // PID_HOSTID_PID_INFO
+        ret_val += 4U + PARAMETER_HOSTID_PID_INFO_LENGTH;
     }
 
     // PID_SENTINEL
@@ -378,6 +384,15 @@ bool ParticipantProxyData::writeToCDRMessage(CDRMessage_t* msg, bool write_encap
     if (isCompatible) {
         ParameterBool_t p(edds::dds::PID_COMPATIBLE, PARAMETER_BOOL_LENGTH, isCompatible);
         if (!edds::dds::ParameterSerializer<ParameterBool_t>::add_to_cdr_message(p, msg)) {
+            return false;
+        }
+    }
+
+    if (m_guid.guidPrefix.is_guid_static()) {
+        ParameterHostIdPidInfo_t p(edds::dds::PID_HOSTID_PID_INFO, PARAMETER_HOSTID_PID_INFO_LENGTH);
+        p.hostId = m_hostId;
+        p.pid = m_pid;
+        if (!edds::dds::ParameterSerializer<ParameterHostIdPidInfo_t>::add_to_cdr_message(p, msg)) {
             return false;
         }
     }
@@ -645,6 +660,16 @@ bool ParticipantProxyData::readFromCDRMessage(CDRMessage_t* msg, bool use_encaps
                 isCompatible = p.value;
                 break;
             }
+            case edds::dds::PID_HOSTID_PID_INFO: {
+                ParameterHostIdPidInfo_t p(pid, plength);
+                if (!edds::dds::ParameterSerializer<ParameterHostIdPidInfo_t>::read_from_cdr_message(p, msg_cdr,
+                                                                                                     plength)) {
+                    return false;
+                }
+                m_hostId = p.hostId;
+                m_pid = p.pid;
+                break;
+            }
             default: {
                 break;
             }
@@ -657,9 +682,9 @@ bool ParticipantProxyData::readFromCDRMessage(CDRMessage_t* msg, bool use_encaps
     clear();
     try {
         return ParameterList::readParameterListfromCDRMsg(*msg, param_process, use_encapsulation, qos_size);
-    } catch (std::bad_alloc& ba) {                               // LCOV_EXCL_LINE
-        std::cerr << "bad_alloc caught: " << ba.what() << '\n';  // LCOV_EXCL_LINE
-        return false;                                            // LCOV_EXCL_LINE
+    } catch (std::bad_alloc& ba) {
+        elogWarning(XTYPES, "readFromCDRMessage(Participant proxy)" << m_guid << " bad_alloc caught: " << ba.what());
+        return false;
     }
 }
 
@@ -688,9 +713,10 @@ bool ParticipantProxyData::readStartTimeFromCDRMessage(CDRMessage_t* msg, Time_t
     clear();
     try {
         return ParameterList::readParameterListfromCDRMsg(*msg, param_process, true, qos_size);
-    } catch (std::bad_alloc& ba) {                               // LCOV_EXCL_LINE
-        std::cerr << "bad_alloc caught: " << ba.what() << '\n';  // LCOV_EXCL_LINE
-        return false;                                            // LCOV_EXCL_LINE
+    } catch (std::bad_alloc& ba) {
+        elogWarning(XTYPES,
+                    "readStartTimeFromCDRMessage(Participant proxy) " << m_guid << " bad_alloc caught: " << ba.what());
+        return false;
     }
 }
 
@@ -723,6 +749,8 @@ void ParticipantProxyData::clear() {
     m_hostName = string_255();
     transport_type = TransportTypeKind::TRANSPORT_TYPE_UDP;
     isCompatible = false;
+    m_hostId = 0;
+    m_pid = 0;
 }
 
 void ParticipantProxyData::copy(const ParticipantProxyData& pdata) {
@@ -755,6 +783,8 @@ void ParticipantProxyData::copy(const ParticipantProxyData& pdata) {
     m_startTime = pdata.m_startTime;
     m_evbsRemoteVersion = pdata.m_evbsRemoteVersion;
     isCompatible = pdata.isCompatible;
+    m_hostId = pdata.m_hostId;
+    m_pid = pdata.m_pid;
 }
 
 ParticipantProxyData& ParticipantProxyData::operator=(const ParticipantProxyData& pdata) {
@@ -793,6 +823,8 @@ ParticipantProxyData& ParticipantProxyData::operator=(const ParticipantProxyData
         transport_type = pdata.transport_type;
         lease_duration_ = pdata.lease_duration_;
         isCompatible = pdata.isCompatible;
+        m_hostId = pdata.m_hostId;
+        m_pid = pdata.m_pid;
     }
     return *this;
 }
@@ -827,6 +859,8 @@ bool ParticipantProxyData::updateData(ParticipantProxyData& pdata) {
         }
     }
     lease_duration_ = new_lease_duration;
+    m_hostId = pdata.m_hostId;
+    m_pid = pdata.m_pid;
     return true;
 }
 

@@ -139,13 +139,16 @@ class DiscoveryEndpointInfo : public DiscoverySharedInfo {
     DiscoveryEndpointInfo() : DiscoverySharedInfo(), is_virtual_(false), is_rpc_(false) {}
 
     DiscoveryEndpointInfo(CacheChange_t* change, std::string topic, bool is_virtual, bool is_rpc,
-                          const GuidPrefix_t& known_participant, const EndpointQos& qos, const std::string& type_name)
+                          const GuidPrefix_t& known_participant, const EndpointQos& qos, const std::string& type_name,
+                          bool take_locator, uint32_t queue_id = 0)
         : DiscoverySharedInfo(change, known_participant),
           topic_(std::move(topic)),
           type_name_(type_name),
           is_virtual_(is_virtual),
           is_rpc_(is_rpc),
-          qos_(qos) {}
+          qos_(qos),
+          take_locator_(take_locator),
+          dsf_queue_id(queue_id) {}
 
     virtual ~DiscoveryEndpointInfo() = default;
 
@@ -166,6 +169,16 @@ class DiscoveryEndpointInfo : public DiscoverySharedInfo {
 
     EndpointQos get_qos() const;
 
+    bool take_locator() const;
+    void take_locator(bool take_locator);
+
+    uint32_t get_queue_id() const;
+    void set_queue_id(uint32_t queue_id);
+
+    bool is_authenticated_writers(GuidPrefix_t writer_guid) const;
+    void insert_authenticated_writers(GuidPrefix_t writer_guid);
+    void remove_authenticated_writers(GuidPrefix_t writer_guid);
+
     bool valid_matching(DiscoveryEndpointInfo& winfo, const GUID_t& writer_guid, DiscoveryEndpointInfo& rinfo,
                         const GUID_t& reader_guid);
 
@@ -175,6 +188,10 @@ class DiscoveryEndpointInfo : public DiscoverySharedInfo {
     bool is_virtual_;
     bool is_rpc_;
     EndpointQos qos_;
+    bool take_locator_;
+    uint32_t dsf_queue_id;
+    // Only used by the dsf reader to query whether the remote writer is securely authenticated.
+    std::unordered_set<GuidPrefix_t> authenticated_writers_;
 };
 
 inline std::ostream& operator<<(std::ostream& output, const DiscoveryEndpointInfo& entity_info) {  //LCOV_EXCL_START

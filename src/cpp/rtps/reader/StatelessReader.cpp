@@ -60,6 +60,7 @@ using namespace vbs::common;
 
 #include <StaticTracepoint.h>
 #include <tracepoint/TracePointManager.hpp>
+#include <deps/common/SystemInfo.hpp>
 
 #define SEC(name) __attribute__((section(name), used))
 unsigned short ertps_ertps_less_reader_udp_recv_semaphore SEC(".probes");
@@ -92,7 +93,8 @@ void usdt_in_stateless_reader(const CacheChange_t* change, const std::string& to
                                                    src_ip,  dst_ip,    mask_len,    vbsutil::tracepoint::ROLE_SUB};
 
         unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
-        FOLLY_SDT_WITH_SEMAPHORE4(ertps, ertps_less_reader_udp_recv, usdt_msg_addr, topic_name.c_str(), serialized_data, data_size);
+        FOLLY_SDT_WITH_SEMAPHORE4(ertps, ertps_less_reader_udp_recv, usdt_msg_addr, topic_name.c_str(), serialized_data,
+                                  data_size);
     } else {
         logDebug(RTPS_READER, "Trace point status is NOT_OPEN");
     }
@@ -159,9 +161,14 @@ bool StatelessReader::matched_writer_add(WriterProxyData& wdata) {
                     winfo.typeName(wdata.typeName());
                     winfo.topicKind(wdata.topicKind());
                     winfo.reliabilityKind(ReliabilityKind_t::BEST_EFFORT);
+                    winfo.host_id(wdata.get_host_id());
+                    winfo.process_id(wdata.get_pid());
 
+                    uint16_t local_host_id = m_guid.guidPrefix.is_guid_static() ? vbs::SystemInfo::instance().host_id()
+                                                                                : m_guid.guidPrefix.get_host_id();
                     for (auto loc : wdata.remote_locators().unicast) {
-                        if (loc.kind == LOCATOR_KIND_DSF && m_guid.is_on_same_host_as(wdata.guid())) {
+                        if (loc.kind == LOCATOR_KIND_DSF &&
+                            m_guid.is_on_same_host_as(local_host_id, wdata.guid(), wdata.get_host_id())) {
                             winfo.set_locator_valid(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_DSF);
                             winfo.locator(loc);
                             break;
@@ -217,6 +224,9 @@ bool StatelessReader::matched_writer_add(WriterProxyData& wdata) {
         winfo.topicName(wdata.topicName());
         winfo.typeName(wdata.typeName());
         winfo.topicKind(wdata.topicKind());
+        winfo.host_id(wdata.get_host_id());
+        winfo.process_id(wdata.get_pid());
+
         if (wdata.m_qos.m_reliability.kind == ReliabilityQosPolicyKind::BEST_EFFORT_RELIABILITY_QOS) {
             winfo.reliabilityKind(ReliabilityKind_t::BEST_EFFORT);
         } else {
@@ -297,11 +307,19 @@ bool StatelessReader::matched_writer_is_matched(const GUID_t& writer_guid) {
 }
 
 inline bool StatelessReader::change_received(CacheChange_t* change) {
+    if (getGuid().entityId == participant_stateless_message_reader_entity_id) {
+        std::ostringstream oss;
+        oss << change->writerGUID << " " << getGuid();
+        elogInfoKeyT(SECURITY, oss.str(),
+                     "Change received handshake message from " << change->writerGUID << " to " << getGuid()
+                                                               << " length " << change->serializedPayload.length);
+    }
     // Only make the change visible if there is not another with a bigger sequence number.
     // TODO Revisar si no hay que incluirlo.
     auto listener = getListener();
     change->isPDPRecived = thereIsUpperRecordOf(change->writerGUID, change->sequenceNumber);
-    if ((!change->isPDPRecived) || (this->getGuid().entityId == ENTITYID_SPDP_BUILTIN_RTPSParticipant_READER) ||
+    if ((!change->isPDPRecived) || this->getGuid().entityId == ENTITYID_SPDP_BUILTIN_RTPSParticipant_READER ||
+        this->getGuid().entityId == ENTITYID_P2P_BUILTIN_PARTICIPANT_STATELESS_READER ||
         (listener && listener->isReconstructMsg(this, change))) {
         // Update Ownership strength.
         if (EXCLUSIVE_OWNERSHIP_QOS == m_att.ownershipKind) {
@@ -475,6 +493,14 @@ evbs::edds::dds::builtin::StatisticProxyInfos StatelessReader::get_proxy_infos()
 
 bool StatelessReader::processDataMsg(CacheChange_t* change) {
     assert(change);
+    if (getGuid().entityId == participant_stateless_message_reader_entity_id &&
+        change->writerGUID.entityId == participant_stateless_message_writer_entity_id) {
+        std::ostringstream oss;
+        oss << change->writerGUID << " " << getGuid();
+        elogInfoKeyT(SECURITY, oss.str(),
+                     "Process data handshake message from " << change->writerGUID << " to " << getGuid() << " length "
+                                                            << change->serializedPayload.length);
+    }
 
     std::unique_lock<RecursiveTimedMutex> lock(mp_mutex);
 
@@ -496,7 +522,8 @@ bool StatelessReader::processDataMsg(CacheChange_t* change) {
         // Check rejection by history
         auto listener = getListener();
         if ((!thereIsUpperRecordOf(change->writerGUID, change->sequenceNumber)) ||
-            (this->getGuid().entityId == ENTITYID_SPDP_BUILTIN_RTPSParticipant_READER) ||
+            this->getGuid().entityId == ENTITYID_SPDP_BUILTIN_RTPSParticipant_READER ||
+            this->getGuid().entityId == ENTITYID_P2P_BUILTIN_PARTICIPANT_STATELESS_READER ||
             (listener && listener->isReconstructMsg(this, change))) {
             bool will_never_be_accepted = false;
             if (!mp_history->can_change_be_added_nts(change->writerGUID, change->serializedPayload.length, 0U,
@@ -661,7 +688,7 @@ bool StatelessReader::processDataBatchMsg(CacheChange_t* change) {  //LCOV_EXCL_
             ertps::rtps::Time_t::now(current_time);
             // Calc latency
             auto ns = (current_time - change_to_add->sourceTimestamp).to_ns();
-            on_history_latency(ReliabilityQosPolicyKind::BEST_EFFORT, guid, getGuid(), static_cast<float>(ns));
+            on_history_latency(ReliabilityKind_t::BEST_EFFORT, guid, getGuid(), static_cast<float>(ns));
 #endif
         } else {
             report_sample_lost(LOST_BY_SAMPLES_LIMIT, change->batchSampleCount - i);
@@ -696,30 +723,32 @@ bool StatelessReader::processDataBatchMsg(CacheChange_t* change) {  //LCOV_EXCL_
             }
 
             if (enable_e2e_protection_) {
+                this->e2e_profile04_.counter_ = change->sequenceNumber;
+                this->e2e_profile04_.crc_ = change->e2e_header.crc_;
+                this->e2e_profile04_.length_ = change->e2e_header.length_;
                 edds::dds::E2EExceptionStatus e2e_status;
                 E2EProfile04_t e2eHeader = this->e2e_profile04_;
-                uint32_t readerId;
-                memcpy((void*)&readerId, change->readerGUID.entityId.value, 4U);
-                uint32_t mode = e2eCommon::AppIdType::READERID;
-                uint32_t appId = e2eCommon::getAppId(mode, readerId, e2e_p04_dataID_);
                 std::string guidPrefixStr(reinterpret_cast<char*>(change->writerGUID.guidPrefix.value), 12);
                 std::string entityIdStr(reinterpret_cast<char*>(change->writerGUID.entityId.value), 4);
                 std::string guidStr = guidPrefixStr + entityIdStr;
                 SequenceNumber_t counter = counter_map_[guidStr];
                 bool isNotFirstReceive = isNotFirstReceive_map_[guidStr];
 
-                uint32_t status =
+                change->serializedPayload.data[3] =
+                    static_cast<octet>(change->serializedPayload.encapsulationCompletion);
+                unsigned int status =
                     e2eCommon::doCheckP04(e2eHeader, change, &counter, e2e_p04_min_data_length_,
                                           e2e_p04_max_data_length_, e2e_p04_max_delta_counter_, isNotFirstReceive);
                 counter_map_[guidStr] = counter;
                 isNotFirstReceive_map_[guidStr] = isNotFirstReceive;
+                change->serializedPayload.data[3] = 0;
                 e2e_status.status = (E2E_StatusType)status;
-                e2e_status.counter = e2eHeader.counter_;
+                e2e_status.counter = (uint16_t)e2eHeader.counter_.to64long();
                 if (e2e_status.status) {
                     listener->on_e2e_exception(e2e_status);
                 }
-                change_to_add->e2eCounter = e2e_status.counter;
-                change_to_add->e2eStatus = e2e_status.status;
+                change->e2eCounter = e2e_status.counter;
+                change->e2eStatus = e2e_status.status;
             }
 
             // WARNING! These methods could destroy the change
@@ -742,6 +771,15 @@ bool StatelessReader::processDataBatchMsg(CacheChange_t* change) {  //LCOV_EXCL_
 bool StatelessReader::processDataFragMsg(CacheChange_t* incomingChange, uint32_t sampleSize,
                                          uint32_t fragmentStartingNum, uint16_t fragmentsInSubmessage) {
     assert(incomingChange);
+    if (getGuid().entityId == participant_stateless_message_reader_entity_id &&
+        incomingChange->writerGUID.entityId == participant_stateless_message_writer_entity_id) {
+        std::ostringstream oss;
+        oss << incomingChange->writerGUID << " " << getGuid();
+        elogInfoKeyT(SECURITY, oss.str(),
+                     "Process data handshake message(frag) from " << incomingChange->writerGUID << " to " << getGuid()
+                                                                  << " length "
+                                                                  << incomingChange->serializedPayload.length);
+    }
 
     GUID_t writer_guid = incomingChange->writerGUID;
 
@@ -918,8 +956,16 @@ inline bool StatelessReader::acceptMsgFrom(const GUID_t& writerId, ChangeKind_t 
         }
     }
 
-    return std::any_of(matched_writers_.begin(), matched_writers_.end(),
-                       [&writerId](const RemoteWriterInfo_t& writer) { return writer.guid == writerId; });
+    bool ret = std::any_of(matched_writers_.begin(), matched_writers_.end(),
+                           [&writerId](const RemoteWriterInfo_t& writer) { return writer.guid == writerId; });
+    if (ret == false && writerId.entityId == participant_stateless_message_writer_entity_id) {
+        std::ostringstream oss;
+        oss << writerId << " " << getGuid();
+        elogInfoKeyT(
+            SECURITY, oss.str(),
+            "Accept handshake message from " << writerId << " to " << getGuid() << " not found matched writer");
+    }
+    return ret;
 }
 
 inline bool StatelessReader::thereIsUpperRecordOf(const GUID_t& guid, const SequenceNumber_t& seq) {

@@ -26,23 +26,27 @@ namespace rtps {
 
 namespace security {
 
-uint32_t AuthToken::compute_authtoken(const std::vector<uint8_t>& key, std::vector<uint8_t>& data, uint32_t block_id) {
-    uint32_t token = 0;
+std::pair<uint32_t, uint32_t> AuthToken::compute_authtoken(const std::vector<uint8_t>& key, std::vector<uint8_t>& data, uint32_t block_id) {
+    uint32_t token1 = 0;
+    uint32_t token2 = 0;
     unsigned char result[32] = {0};
     unsigned int result_len = 0;
 
     if (block_id > 0) {
-        data.insert(data.end(), block_id, sizeof(block_id));
+        data.insert(data.end(), reinterpret_cast<uint8_t*>(&block_id),
+                    reinterpret_cast<uint8_t*>(&block_id) + sizeof(block_id));
     }
     HMAC(EVP_sha256(), key.data(), key.size(), data.data(), data.size(), result, &result_len);
 
-    (void)memcpy(&token, result, sizeof(token));
+    (void)std::memcpy(&token1, result, sizeof(token1));
+    (void)std::memcpy(&token2, result + sizeof(token1), sizeof(token2));
 
-    return token;
+    return {token1, token2};
 }
 
-uint32_t AuthToken::compute_authtoken(std::vector<uint8_t>& data, uint32_t block_id) {
-    uint32_t token = 0;
+std::pair<uint32_t, uint32_t> AuthToken::compute_authtoken(std::vector<uint8_t>& data, uint32_t block_id) {
+    uint32_t token1 = 0;
+    uint32_t token2 = 0;
     std::vector<uint8_t> result(32, 0);
     SecurityException exception;
 
@@ -51,10 +55,11 @@ uint32_t AuthToken::compute_authtoken(std::vector<uint8_t>& data, uint32_t block
     }
 
     if (PKIDH::mvbs_hmac_sha256(data.data(), data.size(), result, exception)) {
-        (void)memcpy(&token, result.data(), sizeof(token));
+        (void)std::memcpy(&token1, result.data(), sizeof(token1));
+        (void)std::memcpy(&token2, result.data() + sizeof(token1), sizeof(token2));
     }
 
-    return token;
+    return {token1, token2};
 }
 
 void AuthToken::init() {

@@ -842,6 +842,7 @@ XMLP_ret XMLParserpart::getXMLDiscoverySettings(tinyxml2::XMLElement* elem, xmlp
             <xs:element name="discoveryServersList" type="DiscoveryServerList" minOccurs="0"/>
             <xs:element name="staticEndpointXMLFilename" type="stringType" minOccurs="0"/>
             <xs:element name="static_edp_xml_config" type="stringType" minOccurs="0"/>
+            <xs:element name="isCompatible" type="boolType" minOccurs="0"/>
             <xs:element name="domainIdList" type="domainIdListType" minOccurs="0"/>
         </xs:all>
        </xs:complexType>
@@ -949,6 +950,11 @@ XMLP_ret XMLParserpart::getXMLDiscoverySettings(tinyxml2::XMLElement* elem, xmlp
                 return XMLP_ret::XML_ERROR;
             }
             settings.static_edp_xml_config(s.c_str());
+        } else if (strcmp(name, xmlString::IS_COMPATIBLE) == 0) {
+            // isCompatible - boolType
+            if (XMLP_ret::XML_OK != getXMLBool(p_aux0, &settings.is_compatible, ident)) {
+                return XMLP_ret::XML_ERROR;
+            }
         } else if (strcmp(name, xmlString::DOMAIN_ID_LIST) == 0) {
             // domainIdList - domainIdListType
             for (p_aux1 = p_aux0->FirstChildElement(); p_aux1 != nullptr; p_aux1 = p_aux1->NextSiblingElement()) {
@@ -2786,6 +2792,8 @@ XMLP_ret XMLParserpart::getXMLEnum(tinyxml2::XMLElement* elem, DiscoveryProtocol
         *e = DiscoveryProtocol_t::SUPER_CLIENT;
     } else if (strcmp(text, xmlString::_SERVER) == 0) {
         *e = DiscoveryProtocol_t::SERVER;
+    } else if (strcmp(text, xmlString::_BACKUP) == 0) {
+        *e = DiscoveryProtocol_t::BACKUP;
     } else {
         elogError(XMLPARSER, RetCode_t::RETCODE_BAD_PARAMETER,
                   "Node '" << xmlString::RTPS_PDP_TYPE << "' with bad content");
@@ -2911,7 +2919,6 @@ XMLP_ret XMLParserpart::getXMLParticipantAttributes(tinyxml2::XMLElement* elem, 
     const char* name = nullptr;
 
     std::unordered_map<std::string, bool> tags_present;
-    bool participant_name_config = false;
     for (p_aux0 = p_element->FirstChildElement(); p_aux0 != nullptr; p_aux0 = p_aux0->NextSiblingElement()) {
         name = p_aux0->Name();
 
@@ -3025,7 +3032,8 @@ XMLP_ret XMLParserpart::getXMLParticipantAttributes(tinyxml2::XMLElement* elem, 
             if (transport_type == xmlString::TRANSPORT_TYPE_UDP) {
                 participant.rtps.transport_type = xmlparser::TRANSPORT_TYPE_UDP;
             } else if (transport_type == xmlString::TRANSPORT_TYPE_ALL) {
-                if (access(constString::DSF_SHM_DRIVER_PATH, F_OK) != -1) {
+                if (access(constString::DSF_SHM_DRIVER_PATH, F_OK) == 0 &&
+                    access(constString::DSF_SHM_DRIVER_PATH, R_OK) == 0) {
                     participant.rtps.transport_type = xmlparser::TRANSPORT_TYPE_ALL;
                 } else {
                     participant.rtps.transport_type = xmlparser::TRANSPORT_TYPE_UDP;
@@ -3035,13 +3043,7 @@ XMLP_ret XMLParserpart::getXMLParticipantAttributes(tinyxml2::XMLElement* elem, 
             } else if (transport_type == xmlString::TRANSPORT_TYPE_AUTO) {
                 participant.rtps.transport_type = xmlparser::TRANSPORT_TYPE_AUTO;
             } else if (transport_type == xmlString::SHM) {
-                if (access(constString::DSF_SHM_DRIVER_PATH, F_OK) != -1) {
-                    participant.rtps.transport_type = xmlparser::TRANSPORT_TYPE_SHM;
-                } else {
-                    elogError(XMLPARSER, RetCode_t::RETCODE_DRIVER_NOT_READY,
-                              "transport_type is SHM, but shm driver is not ready.");
-                    return XMLP_ret::XML_ERROR;
-                }
+                participant.rtps.transport_type = xmlparser::TRANSPORT_TYPE_SHM;
             }
             set_flags[ParticipantConfigKind::PART_CONFIG_TRANSPORT_TYPE] = true;
         } else if (strcmp(name, xmlString::PROPERTIES_POLICY) == 0) {
@@ -3064,22 +3066,11 @@ XMLP_ret XMLParserpart::getXMLParticipantAttributes(tinyxml2::XMLElement* elem, 
             }
             set_flags[ParticipantConfigKind::PART_CONFIG_NAME] = true;
             participant.rtps.setName(s.c_str());
-            participant_name_config = true;
         } else {
             elogError(XMLPARSER, RetCode_t::RETCODE_BAD_PARAMETER,
                       "Invalid element found into 'rtpsParticipantAttributesType'. Name: " << name);
             return XMLP_ret::XML_ERROR;
         }
-    }
-
-    if (participant_name_config == true) {
-        return XMLP_ret::XML_OK;
-    }
-
-    if (!profile_name.empty()) {
-        participant.rtps.setName(profile_name.c_str());
-        set_flags[ParticipantConfigKind::PART_CONFIG_NAME] = true;
-        logDebug(XMLPARSER, "use profile name as participant name: " << profile_name);
     }
     return XMLP_ret::XML_OK;
 }

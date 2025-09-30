@@ -851,7 +851,7 @@ void UDSStreamTransportInterface::SocketAccepted(std::shared_ptr<asio::local::st
                 }
             }
             channel = make_shared<UDSStreamChannelResource>(this, io_service_, socket, locator, remote_locator,
-                                                            configuration()->maxMessageSize);
+                                                            configuration()->maxMessageSize, true);
 
             {
                 std::unique_lock<std::mutex> scopedLock(send_resources_mutex_);

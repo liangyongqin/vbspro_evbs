@@ -911,6 +911,30 @@ inline bool ParameterSerializer<ParameterEndpointSecurityInfo_t>::read_content_f
 
 #endif  // if HAVE_SECURITY
 
+// ParameterHostIdPidInfo_t specialization
+template <>
+inline bool ParameterSerializer<ParameterHostIdPidInfo_t>::add_content_to_cdr_message(
+    const ParameterHostIdPidInfo_t& parameter, ertps::rtps::CDRMessage_t* cdr_message) {
+    bool valid = ertps::rtps::CDRMessage::addUInt16(cdr_message, parameter.hostId);
+    valid &= ertps::rtps::CDRMessage::addUInt16(cdr_message, parameter.padding);
+    valid &= ertps::rtps::CDRMessage::addInt32(cdr_message, parameter.pid);
+    return valid;
+}
+
+template <>
+inline bool ParameterSerializer<ParameterHostIdPidInfo_t>::read_content_from_cdr_message(
+    ParameterHostIdPidInfo_t& parameter, ertps::rtps::CDRMessage_t* const cdr_message,
+    const uint16_t parameter_length) {
+    if (parameter_length != PARAMETER_HOSTID_PID_INFO_LENGTH) {
+        return false;
+    }
+    parameter.length = parameter_length;
+    bool valid = ertps::rtps::CDRMessage::readUInt16(cdr_message, &parameter.hostId);
+    valid &= ertps::rtps::CDRMessage::readUInt16(cdr_message, &parameter.padding);
+    valid &= ertps::rtps::CDRMessage::readInt32(cdr_message, &parameter.pid);
+    return valid;
+}
+
 }  // namespace dds
 }  // namespace edds
 }  // namespace evbs

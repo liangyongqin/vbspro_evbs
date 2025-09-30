@@ -38,8 +38,9 @@ namespace evbs {
 namespace ertps {
 namespace rtps {
 
-using WriterAddedCallback = std::function<void(RTPSReader* reader, CacheChange_t* change, WriterQos& qos)>;
-using ReaderAddedCallback = std::function<void(RTPSReader* reader, CacheChange_t* change, ReaderQos& qos)>;
+using WriterAddedCallback = std::function<void(RTPSReader* reader, CacheChange_t* change, WriterQos& qos, bool)>;
+using ReaderAddedCallback =
+    std::function<void(RTPSReader* reader, CacheChange_t* change, ReaderQos& qos, bool, uint32_t)>;
 class RTPSReader;
 
 using vbs::common::CacheChange_t;

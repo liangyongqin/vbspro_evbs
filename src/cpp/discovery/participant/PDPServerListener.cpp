@@ -38,6 +38,7 @@
 #include <discovery/participant/PDPServer.hpp>
 // #include <rtps/network/utils/external_locators.hpp>
 #include <rtps/participant/RTPSParticipantImpl.h>
+#include <deps/common/SystemInfo.hpp>
 
 namespace evbs {
 namespace ertps {
@@ -101,23 +102,13 @@ bool PDPServerListener::isReconstructMsg(vbs::dispatcher::SubstrateReader* sub_r
 
         Time_t startTime;
         if (participant_data.readStartTimeFromCDRMessage(&msg, startTime)) {
-
-            // At this point we can release reader lock.
-            reader->getMutex().unlock();
-
             // Grant atomic access to PDP inherited proxies database
-            std::unique_lock<std::recursive_mutex> lock(*pdp_server()->getMutex());
+            std::lock_guard<std::recursive_mutex> lock(*pdp_server()->startTime_mutex);
 
             // Check if participant proxy already exists (means the DATA(p) brings updated info)
-            ParticipantProxyData* pdata = nullptr;
-            for (ParticipantProxyData* it : pdp_server()->participant_proxies_) {
-                if (guid == it->m_guid) {
-                    pdata = it;
-                    break;
-                }
-            }
+            auto it = pdp_server()->pdata_startTime.find(guid.guidPrefix);
             logDebug(RTPS_PDP_LISTENER, "Check startup time: " << guid);
-            if (pdata && pdata->m_startTime != 0 && pdata->m_startTime != startTime) {
+            if (it != pdp_server()->pdata_startTime.end() && it->second != 0 && it->second != startTime) {
                 return true;
             }
         }
@@ -210,7 +201,14 @@ void PDPServerListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* 
             }
             logDebug(RTPS_PDP_LISTENER, "Participant type " << participant_type_str);
             bool is_client = ret.second;
-            bool is_simple = participant_type_str == edds::rtps::ParticipantType::SIMPLE ? true : false;
+            bool is_simple = participant_type_str == edds::rtps::ParticipantType::SIMPLE;
+            bool is_mvbs = participant_data.m_VendorId == c_VendorId_mvbs;
+
+            // For dynamic GUIDs without PID_HOSTID_PID_INFO, extract host_id and pid from the GUID.
+            if (!participant_data.m_guid.guidPrefix.is_guid_static()) {
+                participant_data.m_hostId = participant_data.m_guid.guidPrefix.get_host_id();
+                participant_data.m_pid = participant_data.m_guid.guidPrefix.get_process_id();
+            }
 
             // const auto& pattr = pdp_server()->getRTPSParticipant()->getAttributes();
             // edds::rtps::network::external_locators::filter_remote_locators(participant_data,
@@ -226,20 +224,14 @@ void PDPServerListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* 
             //  because we know it from other server
             bool was_local = true;
 
-            bool from_other_server = false;
-
             // If the instance handle is different from the writer GUID, then the change has been relayed
             if (iHandle2GUID(change->instanceHandle).guidPrefix != change->writerGUID.guidPrefix) {
                 // Servers are always local because we are connected to them in a mesh topology
                 if (participant_type_str != edds::rtps::ParticipantType::SERVER &&
                     participant_type_str != edds::rtps::ParticipantType::BACKUP) {
                     is_local = false;
-                    from_other_server = true;
                 }
             } else {
-                if (is_simple) {
-                    is_local = pdp_server()->getRTPSParticipant()->getGuid().is_on_same_host_as(writer_guid);
-                }
                 // We already know that the writer and the entity are the same, so we can use writerGUID
                 was_local = pdp_server()->discovery_db().is_participant_local(change->writerGUID.guidPrefix);
             }
@@ -249,7 +241,7 @@ void PDPServerListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* 
                 if (pdp_server()->discovery_db().update(
                         change.get(), ddb::DiscoveryParticipantChangeData(
                                           participant_data.metatraffic_locators, is_client, is_local, is_simple,
-                                          participant_data.isCompatible,
+                                          is_mvbs, participant_data.isCompatible,
                                           participant_type_str == edds::rtps::ParticipantType::SUPER_CLIENT,
                                           participant_data.m_domain_id, participant_data.m_participantName,
                                           participant_data.m_startTime, participant_data.m_leaseDuration,
@@ -301,22 +293,31 @@ void PDPServerListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* 
                 // TODO: pending avoid builtin connections on client info relayed by other server
 
                 logDebug(RTPS_PDP_LISTENER, "Registering a new participant: " << guid);
-
                 // Create a new participant proxy entry
                 pdata = pdp_server()->createParticipantProxyData(participant_data, writer_guid);
+
+                if (!is_local) {
+                    pdp_server()->client_by_server[guid] = writer_guid.guidPrefix;
+                }
                 // Realease PDP mutex
                 lock.unlock();
 
+                // If the participant is on the same host as the PDP server, add it to the monitored process
+                if (pdp_server()->getRTPSParticipant()->getGuid().is_on_same_host_as(
+                        vbs::SystemInfo::instance().host_id(), guid, participant_data.m_hostId)) {
+                    pdp_server()->add_monitored_process(participant_data.m_pid, guid);
+                }
+
                 // All local builtins are connected, the database will avoid any EDP DATA to be send before having PDP
                 // DATA acknowledgement. Non-local SERVERs will also be connected
-                if (pdata && (is_local || (is_simple && !from_other_server) ||
-                              (!is_client && participant_type_str != edds::rtps::ParticipantType::SUPER_CLIENT))) {
+                if (pdata &&
+                    (is_local || (!is_client && participant_type_str != edds::rtps::ParticipantType::SUPER_CLIENT))) {
                     pdp_server()->assignRemoteEndpoints(pdata);
                     need_notify = true;
                 }
             }
             // Case ParticipantProxyData already exists but was known remotely and now must be local
-            else if ((is_local || (is_simple && !from_other_server)) && !was_local) {
+            else if (is_local && !was_local) {
                 // Realease PDP mutex
                 lock.unlock();
 
@@ -326,29 +327,38 @@ void PDPServerListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* 
             // Updated participant information case
             else {
                 logDebug(RTPS_PDP_LISTENER, "Updating a new participant: " << guid);
-                if ((is_local || (is_simple && !from_other_server) ||
-                     (!is_client && participant_type_str != edds::rtps::ParticipantType::SUPER_CLIENT)) &&
-                    pdata->m_startTime != 0 && pdata->m_startTime != participant_data.m_startTime) {
-#if HAVE_SECURITY
-                    // Re-authentication is required when the peer is restarted
-                    pdp_server()->mp_RTPSParticipant->security_manager().discovered_participant(participant_data);
-#endif
-                    logDebug(RTPS_PDP_LISTENER, "Reconstruct participant startTime update."
-                                                    << "old StartTime: " << pdata->m_startTime.seconds() << "s "
-                                                    << pdata->m_startTime.nanosec() << "ns "
-                                                    << "new StartTime: " << participant_data.m_startTime.seconds()
-                                                    << "s " << participant_data.m_startTime.nanosec() << "ns "
-                                                    << "guid:" << guid);
+                if (pdata->m_startTime != 0 && pdata->m_startTime != participant_data.m_startTime) {
+                    // All local builtins are connected, the database will avoid any EDP DATA to be send before having PDP
+                    // DATA acknowledgement. Non-local SERVERs will also be connected
+                    if (is_local || (!is_client && participant_type_str != edds::rtps::ParticipantType::SUPER_CLIENT)) {
+                        pdp_server()->discovery_db().delete_entities_of_participant(guid);
+                        pdp_server()->remove_remote_all_entities(
+                            pdata, pdata->m_guid, ParticipantDiscoveryInfo::REMOVED_PARTICIPANT, nullptr);
+
+                        pdp_server()->assignRemoteEndpoints(pdata);
+                        need_notify = true;
+                        logDebug(RTPS_PDP_LISTENER, "Reconstruct participant startTime update."
+                                                        << "old StartTime: " << pdata->m_startTime.seconds() << "s "
+                                                        << pdata->m_startTime.nanosec() << "ns "
+                                                        << "new StartTime: " << participant_data.m_startTime.seconds()
+                                                        << "s " << participant_data.m_startTime.nanosec() << "ns "
+                                                        << "guid:" << guid);
+                    }
                 }
                 // Update proxy
                 pdata->updateData(participant_data);
+                pdp_server()->update_guid_startTime(participant_data.m_guid.guidPrefix, participant_data.m_startTime);
                 pdata->isAlive = true;
+                // Update the Server to which the client is attached
+                if (!is_local) {
+                    pdp_server()->client_by_server[guid] = writer_guid.guidPrefix;
+                }
                 // Realease PDP mutex
                 lock.unlock();
 
                 // TODO: pending client liveliness management here
                 // Included form symmetry with PDPListener to profit from a future updateInfoMatchesEDP override
-                if (pdp_server()->updateInfoMatchesEDP() && (is_local || (is_simple && !from_other_server))) {
+                if (pdp_server()->updateInfoMatchesEDP() && is_local) {
                     pdp_server()->mp_EDP->assignRemoteEndpoints(*pdata, true);
                 }
             }
@@ -396,7 +406,33 @@ void PDPServerListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* 
 
         // Remove participant from proxies
         reader->getMutex().unlock();
+        pdp_server()->remove_monitored_guid(guid);
+        // The remote server goes offline, and the client it synchronizes with goes offline at the same time.
+        // After the BACKUP is restarted, it will not synchronize the ACKed Client, so the Client forwarded by the BACKUP will not be offlined.
+        std::vector<GUID_t> tmp_client_by_server;
+        {
+            std::unique_lock<std::recursive_mutex> lock(*pdp_server()->getMutex());
+            auto tmp_pdata = pdp_server()->get_participant_proxy_data(guid.guidPrefix);
+            if (guid.guidPrefix != writer_guid.guidPrefix && tmp_pdata &&
+                tmp_pdata->get_participant_type() != edds::rtps::ParticipantType::SERVER) {
+                pdp_server()->client_by_server.erase(guid);
+            } else if (tmp_pdata && tmp_pdata->get_participant_type() == edds::rtps::ParticipantType::SERVER) {
+                for (auto it = pdp_server()->client_by_server.begin(); it != pdp_server()->client_by_server.end();) {
+                    if (it->second == guid.guidPrefix) {
+                        tmp_client_by_server.push_back(it->first);
+                        it = pdp_server()->client_by_server.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+        }
+
         pdp_server()->remove_remote_participant(guid, ParticipantDiscoveryInfo::REMOVED_PARTICIPANT);
+        for (auto it : tmp_client_by_server) {
+            logInfo(RTPS_PDP_SERVER, "Client " << it << " is removed due to Server " << writer_guid << " offline");
+            pdp_server()->remove_remote_participant(it, ParticipantDiscoveryInfo::DROPPED_PARTICIPANT);
+        }
         reader->getMutex().lock();
     }
 
@@ -469,8 +505,8 @@ std::pair<bool, bool> PDPServerListener::check_server_discovery_conditions(const
             participant_type_str == edds::rtps::ParticipantType::SUPER_CLIENT) {
             ret.second = false;
         } else if (participant_type_str == edds::rtps::ParticipantType::SIMPLE) {
-            logDebug(RTPS_PDP_LISTENER,
-                     "By other servers" << parameter_property_participant_type << ": " << participant_type_str);
+            logDebug(RTPS_PDP_LISTENER, "By other servers or unicast receive " << parameter_property_participant_type
+                                                                               << ": " << participant_type_str);
         } else if (participant_type_str != edds::rtps::ParticipantType::CLIENT) {
             elogError(RTPS_PDP_LISTENER, RetCode_t::RETCODE_PRECONDITION_NOT_MET,
                       "Wrong " << parameter_property_participant_type << ": " << participant_type_str);
@@ -480,6 +516,25 @@ std::pair<bool, bool> PDPServerListener::check_server_discovery_conditions(const
     }
 
     return ret;
+}
+
+PDPServerPUBListener::PDPServerPUBListener(PDPServer* in_PDP) : pdp_server_(in_PDP) {}
+
+PDPServer* PDPServerPUBListener::pdp_server() {
+    return pdp_server_;
+}
+
+void PDPServerPUBListener::onWriterChangeReceivedByAll(vbs::dispatcher::SubstrateWriter* const writer,
+                                                       CacheChange_t* change) {
+    (void)writer;
+    (void)change;
+    if (pdp_server()->discovery_db().get_pdp_acked_counter() == 0 &&
+        !pdp_server()->discovery_db().processing_routine()) {
+        pdp_server()->discovery_db().increment_pdp_acked_counter();
+        pdp_server()->awake_routine_thread(PDP_RESTART_TIMER_DELAY);
+    } else {
+        pdp_server()->discovery_db().increment_pdp_acked_counter();
+    }
 }
 
 } /* namespace rtps */

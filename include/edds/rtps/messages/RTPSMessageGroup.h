@@ -241,9 +241,6 @@ class RTPSMessageGroup {
 
     bool create_gap_submessage(const SequenceNumber_t& gap_initial_sequence, const SequenceNumberSet_t& gap_bitmap,
                                const EntityId_t& reader_id);
-#if !defined(_WIN32)
-    bool add_trace_point_info();
-#endif
 #if HAVE_SECURITY
     bool add_auth_token_in_buffer(const GuidPrefix_t& dst, uint32_t token);
     std::vector<uint8_t> key_derivation(const std::vector<uint8_t>& key, const GuidPrefix_t& src,
@@ -286,28 +283,6 @@ class RTPSMessageGroup {
     bool add_info_src_ = false;
     GuidPrefix_t src_guid_prefix_ = GuidPrefix_t::unknown();
     DomainId_t domain_id_ = DOMAIN_ID_UNKNOWN;
-#if !defined(_WIN32)
-    struct TracePointInfo {
-        uint8_t trace_point_status = vbsutil::tracepoint::INVALID;
-        std::string topic_name = "";
-        uint32_t vbs_version = 0;
-        uint32_t domain_id = 0;
-        struct DataInfo {
-            uint32_t seq_num;
-            uint32_t offset;
-            uint32_t length;
-        };
-        std::vector<DataInfo> data_infos;
-
-        void clear() {
-            trace_point_status = vbsutil::tracepoint::INVALID;
-            topic_name.clear();
-            vbs_version = 0;
-            data_infos.clear();
-        }
-    };
-    TracePointInfo trace_point_info_;
-#endif
 };
 
 } /* namespace rtps */

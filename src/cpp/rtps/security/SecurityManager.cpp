@@ -66,6 +66,7 @@
 #include <string>
 
 #include <edds/rtps/participant/RTPSParticipant.h>
+#include <edds/rtps/participant/ParticipantDiscoveryInfo.h>
 
 #define BUILTIN_ENDPOINT_PARTICIPANT_MESSAGE_SECURE_WRITER (1 << 20)
 #define BUILTIN_ENDPOINT_PARTICIPANT_MESSAGE_SECURE_READER (1 << 21)
@@ -95,7 +96,7 @@ inline bool usleep_bool() {
 
 static CacheChange_t* create_change_for_message(const ParticipantGenericMessage& message, WriterHistory* history) {
     uint32_t cdr_size = static_cast<uint32_t>(ParticipantGenericMessageHelper::serialized_size(message));
-    cdr_size += 4;  // Encapsulation
+    cdr_size += 4 + 4;  // Encapsulation
     return history->new_change([cdr_size]() -> uint32_t { return cdr_size; }, ALIVE, c_InstanceHandle_Unknown);
 }
 
@@ -130,7 +131,6 @@ SecurityManager::SecurityManager(RTPSParticipantImpl* participant)
                             participant->getRTPSParticipantAttributes().allocation.locators.max_multicast_locators,
                             participant->getRTPSParticipantAttributes().allocation.data_limits}) {
     assert(participant != nullptr);
-    static OpenSSLInit openssl_init;
 }
 
 SecurityManager::~SecurityManager() {
@@ -138,8 +138,8 @@ SecurityManager::~SecurityManager() {
 }
 
 bool SecurityManager::init(ParticipantSecurityAttributes& attributes, const PropertyPolicy& participant_properties) {
+    SecurityException exception;
     try {
-        SecurityException exception;
         domain_id_ = participant_->get_domain_id();
         const auto& part_attributes = participant_->getRTPSParticipantAttributes();
         const PropertyPolicy log_properties = PropertyPolicyHelper::get_properties_with_prefix(
@@ -197,11 +197,13 @@ bool SecurityManager::init(ParticipantSecurityAttributes& attributes, const Prop
         }
 
         const auto log_info_message = [this](const char* msg) {
+            const char* safe_msg = (msg && msg[0] != '\0') ? msg : "Unknown or empty exception";
             if (logging_plugin_) {
                 SecurityException logging_exception;
-                logging_plugin_->log(LoggingLevel::INFORMATIONAL_LEVEL, msg, "SecurityManager,init", logging_exception);
+                logging_plugin_->log(LoggingLevel::INFORMATIONAL_LEVEL, safe_msg, "SecurityManager,init",
+                                     logging_exception);
             } else {
-                logInfo(SECURITY, msg);
+                logInfo(SECURITY, safe_msg);
             }
         };
 
@@ -305,10 +307,10 @@ bool SecurityManager::init(ParticipantSecurityAttributes& attributes, const Prop
                             log_info_message(exception.what());
                         }
                     } else {
-                        log_info_message(exception.what());
+                        log_info_message("Cryptography plugin not configured");
                     }
                 } else {
-                    log_info_message("Cryptography plugin not configured");
+                    log_info_message("Validate local permissions failed with access control plugin");
                 }
 
                 if (((access_plugin_ == nullptr) || (local_permissions_handle_ != nullptr)) &&
@@ -338,6 +340,12 @@ bool SecurityManager::init(ParticipantSecurityAttributes& attributes, const Prop
         return false;
     } catch (bool e) {
         if (!e) {
+            // Unexpected code path. Let's log any errors
+            elogError(SECURITY, RetCode_t::RETCODE_NOT_ENABLED, "Error while configuring security plugin.");
+            if (0 != strlen(exception.what())) {
+                elogError(SECURITY, RetCode_t::RETCODE_NOT_ENABLED, exception.what());
+            }
+
             cancel_init();
             return false;
         }
@@ -522,14 +530,14 @@ bool SecurityManager::discovered_participant(const ParticipantProxyData& partici
 
     // Create or find information
     bool undiscovered = false;
-    bool reAuthenticated = false;
+    bool need_send_request = false;
     DiscoveredParticipantInfo::AuthUniquePtr remote_participant_info;
 
     // Use the information from the collection
     ParticipantProxyData remote_participant_data;
     {
         std::lock_guard<vbs::shared_mutex> _(mutex_);
-        // static int i;
+
         auto map_ret = discovered_participants_.insert(std::make_pair(
             participant_data.m_guid,
             std::unique_ptr<DiscoveredParticipantInfo>(new DiscoveredParticipantInfo(auth_status, participant_data))));
@@ -537,18 +545,32 @@ bool SecurityManager::discovered_participant(const ParticipantProxyData& partici
         undiscovered = map_ret.second;
         remote_participant_info = map_ret.first->second->get_auth();
         remote_participant_data = map_ret.first->second->participant_data();
+        need_send_request = undiscovered;
+    }
 
-        // The remote participant restarts without changing its guid and needs to be re-authenticated
-        if (!undiscovered && remote_participant_data.m_startTime != 0 &&
-            remote_participant_data.m_startTime != participant_data.m_startTime) {
-            map_ret.first->second->updateParticipantData(participant_data);
-            remote_participant_data = participant_data;
-            reAuthenticated = true;
+    // A new remote participant restarts without changing its guid and needs to be re-authentication
+    if (!undiscovered && remote_participant_data.m_startTime != 0 &&
+        remote_participant_data.m_startTime != participant_data.m_startTime) {
+        remove_participant(remote_participant_data);
+
+        std::lock_guard<vbs::shared_mutex> _(mutex_);
+
+        if (remote_participant_info) {
+            remove_discovered_participant_info(remote_participant_info);
         }
+
+        auto map_ret = discovered_participants_.insert(std::make_pair(
+            participant_data.m_guid,
+            std::unique_ptr<DiscoveredParticipantInfo>(new DiscoveredParticipantInfo(auth_status, participant_data))));
+
+        undiscovered = map_ret.second;
+        remote_participant_info = map_ret.first->second->get_auth();
+        remote_participant_data = map_ret.first->second->participant_data();
+        logInfo(SECURITY, "Reauthentication for:" << participant_data.m_guid << " local:" << participant_->getGuid());
     }
 
     bool notify_part_authorized = false;
-    if ((undiscovered || reAuthenticated) && remote_participant_info) {
+    if (undiscovered && remote_participant_info) {
         // Configure the timed event but do not start it
         const GUID_t guid = remote_participant_data.m_guid;
 
@@ -599,7 +621,7 @@ bool SecurityManager::discovered_participant(const ParticipantProxyData& partici
                 return false;
         }
 
-        logDebug(SECURITY, "Discovered participant " << remote_participant_data.m_guid);
+        logInfo(SECURITY, "Discovered participant " << remote_participant_data.m_guid);
 
         // Match entities
         match_builtin_endpoints(remote_participant_data);
@@ -626,13 +648,43 @@ bool SecurityManager::discovered_participant(const ParticipantProxyData& partici
         }
     }
 
-    bool returnedValue = true;
+    // Modify protocol specifications
+    if (need_send_request && remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REQUEST &&
+        participant_->pdp()->getLocalParticipantProxyData()) {
+        bool notify = false;
+        bool ret = false;
+        // Send request
+        remote_participant_info->auth_status_ = AUTHENTICATION_REQUEST_NOT_SEND;
+        ret = on_process_handshake(remote_participant_data, remote_participant_info, MessageIdentity(),
+                                   HandshakeMessageToken(), notify);
+        logInfo(SECURITY, "Participant with larger GUID also send request from:" << participant_->getGuid() << " to:"
+                                                                                 << remote_participant_data.m_guid
+                                                                                 << " success:" << ret);
+        if (ret) {
+            // Remove previous change
+            remote_participant_info->event_->cancel_timer();
+            if (remote_participant_info->change_sequence_number_ != SequenceNumber_t::unknown()) {
+                (void)participant_stateless_message_writer_history_->remove_change(
+                    remote_participant_info->change_sequence_number_);
+                remote_participant_info->change_sequence_number_ = SequenceNumber_t::unknown();
+            }
+        }
+        // Restore state machine
+        remote_participant_info->auth_status_ = AUTHENTICATION_WAITING_REQUEST;
+        // Return the handshake handle
+        if (remote_participant_info->handshake_handle_ != nullptr) {
+            authentication_plugin_->return_handshake_handle(remote_participant_info->handshake_handle_, exception);
+            remote_participant_info->handshake_handle_ = nullptr;
+        }
+    }
 
-    if (remote_participant_info->auth_status_ == AUTHENTICATION_REQUEST_NOT_SEND ||
-        remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REQUEST) {
-        logDebug(SECURITY, "resend announceParticipantState to participant " << remote_participant_data.m_guid);
+    if (undiscovered && (remote_participant_info->auth_status_ == AUTHENTICATION_REQUEST_NOT_SEND ||
+                         remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REQUEST)) {
+        logInfo(SECURITY, "Resend announceParticipantState to participant " << remote_participant_data.m_guid);
         participant_->pdp()->announceParticipantState(false, false);
     }
+
+    bool returnedValue = true;
 
     if (remote_participant_info->auth_status_ == AUTHENTICATION_REQUEST_NOT_SEND) {
         // Maybe send request.
@@ -656,6 +708,13 @@ void SecurityManager::remove_participant(const ParticipantProxyData& participant
 
     // Unmatch from builtin endpoints.
     unmatch_builtin_endpoints(participant_data);
+
+    // Declare a unique_ptr to hold the authentication info outside the lock scope.
+    // NOTE: If tmp_auth is destructed inside the 'sl' (shared_lock) scope, it may cause a deadlock with the timer thread.
+    // This is because the destructor of AuthenticationInfo (or related objects) might interact with timer resources
+    // that also require acquiring the same mutex, leading to a potential deadlock situation.
+    // By moving the destruction of tmp_auth outside the lock, we avoid this risk.
+    DiscoveredParticipantInfo::AuthUniquePtr tmp_auth;
 
     {
         vbs::shared_lock<vbs::shared_mutex> sl(mutex_);
@@ -681,8 +740,8 @@ void SecurityManager::remove_participant(const ParticipantProxyData& participant
             if (shared_secret_handle != nullptr) {
                 (void)authentication_plugin_->return_sharedsecret_handle(shared_secret_handle, exception);
             }
-
-            remove_discovered_participant_info(dp_it->second->get_auth());
+            tmp_auth = dp_it->second->get_auth();
+            remove_discovered_participant_info(tmp_auth);
         }
     }
 
@@ -741,11 +800,15 @@ bool SecurityManager::on_process_handshake(const ParticipantProxyData& participa
     logDebug(SECURITY, "Processing handshake from participant " << participant_data.m_guid);
 
     if (remote_participant_info->auth_status_ == AUTHENTICATION_REQUEST_NOT_SEND) {
+        logInfo(SECURITY,
+                "Send handshake request from " << participant_->getGuid() << " to " << participant_data.m_guid);
         ret = authentication_plugin_->begin_handshake_request(
             &remote_participant_info->handshake_handle_, &handshake_message, *local_identity_handle_,
             *remote_participant_info->identity_handle_,
             participant_->pdp()->get_participant_proxy_data_serialized(BIGEND), exception);
     } else if (remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REQUEST) {
+        logInfo(SECURITY, "Received handshake request from " << participant_data.m_guid << " to "
+                                                             << participant_->getGuid() << " and send reply");
         assert(!remote_participant_info->handshake_handle_);
         ret = authentication_plugin_->begin_handshake_reply(
             &remote_participant_info->handshake_handle_, &handshake_message, std::move(message_in),
@@ -753,6 +816,8 @@ bool SecurityManager::on_process_handshake(const ParticipantProxyData& participa
             participant_->pdp()->get_participant_proxy_data_serialized(BIGEND), exception);
     } else if ((remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REPLY) ||
                (remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_FINAL)) {
+        logInfo(SECURITY,
+                "Received handshake reply/final from " << participant_data.m_guid << " to " << participant_->getGuid());
         assert(remote_participant_info->handshake_handle_);
         ret = authentication_plugin_->process_handshake(&handshake_message, std::move(message_in),
                                                         *remote_participant_info->handshake_handle_, exception);
@@ -809,10 +874,16 @@ bool SecurityManager::on_process_handshake(const ParticipantProxyData& participa
 
             if (CDRMessage::addParticipantGenericMessage(&aux_msg, message)) {
                 change->serializedPayload.length = aux_msg.length;
+                logDebug(SECURITY, "ParticipantGenericMessage"
+                                       << " (" << participant_->getGuid() << "->" << participant_data.m_guid << ")"
+                                       << " MaxMessageSize:" << aux_msg.max_size
+                                       << " MessageLength:" << aux_msg.length);
 
                 // Send
                 logDebug(SECURITY, "Authentication handshake sent to participant " << participant_data.m_guid);
+                participant_stateless_message_writer_history_->set_fragments(change);
                 if (participant_stateless_message_writer_history_->add_change(change)) {
+
                     handshake_message_send = true;
                     expected_sequence_number = message.message_identity().sequence_number();
                     remote_participant_info->change_sequence_number_ = change->sequenceNumber;
@@ -826,7 +897,13 @@ bool SecurityManager::on_process_handshake(const ParticipantProxyData& participa
                     participant_stateless_message_writer_history_->release_change(change);
                 }
             } else {
-                elogError(SECURITY, RetCode_t::RETCODE_ERROR, "Cannot serialize ParticipantGenericMessage");
+                // Return the handshake handle
+                authentication_plugin_->return_handshake_handle(remote_participant_info->handshake_handle_, exception);
+                remote_participant_info->handshake_handle_ = nullptr;
+                elogError(SECURITY, RetCode_t::RETCODE_ERROR,
+                          "Cannot serialize ParticipantGenericMessage"
+                              << " (" << participant_->getGuid() << "->" << participant_data.m_guid << ")"
+                              << " MessageLength:" << aux_msg.max_size << " MessagePosition:" << aux_msg.pos);
                 participant_stateless_message_writer_history_->release_change(change);
             }
         } else {
@@ -928,11 +1005,11 @@ void SecurityManager::delete_participant_stateless_message_entities() {
 
 void SecurityManager::create_participant_stateless_message_pool() {
     participant_stateless_message_writer_hattr_ = {PREALLOCATED_WITH_REALLOC_MEMORY_MODE,
-                                                   participant_->getMaxMessageSize(), 20, 100};
+                                                   PARTICIPANT_STATELESS_MESSAGE_PAYLOAD_DEFAULT_SIZE, 1, 100};
     participant_stateless_message_reader_hattr_ = {PREALLOCATED_WITH_REALLOC_MEMORY_MODE,
-                                                   participant_->getMaxMessageSize(), 10, 5000};
+                                                   PARTICIPANT_STATELESS_MESSAGE_PAYLOAD_DEFAULT_SIZE, 1, 5000};
 
-    BasicPoolConfig cfg {PREALLOCATED_WITH_REALLOC_MEMORY_MODE, participant_->getMaxMessageSize()};
+    BasicPoolConfig cfg {PREALLOCATED_WITH_REALLOC_MEMORY_MODE, PARTICIPANT_STATELESS_MESSAGE_PAYLOAD_DEFAULT_SIZE};
     participant_stateless_message_pool_ = TopicPayloadPoolRegistry::get("DCPSParticipantStatelessMessage", cfg);
 
     PoolConfig writer_cfg = PoolConfig::from_history_attributes(participant_stateless_message_writer_hattr_);
@@ -1070,7 +1147,8 @@ void SecurityManager::delete_participant_volatile_message_secure_entities() {
 }
 
 void SecurityManager::create_participant_volatile_message_secure_pool() {
-    participant_volatile_message_secure_hattr_ = {PREALLOCATED_MEMORY_MODE, participant_->getMaxMessageSize(), 10, 0};
+    participant_volatile_message_secure_hattr_ = {PREALLOCATED_WITH_REALLOC_MEMORY_MODE,
+                                                  PARTICIPANT_VOLATILE_MESSAGE_PAYLOAD_DEFAULT_SIZE, 1, 0};
 
     PoolConfig pool_cfg = PoolConfig::from_history_attributes(participant_volatile_message_secure_hattr_);
     participant_volatile_message_secure_pool_ =
@@ -1290,6 +1368,13 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
             logDebug(SECURITY, "Destination of ParticipantGenericMessage is not me");
             return;
         }
+        // Received handshake request log
+        if (message.message_data().size() == 1 &&
+            message.message_data().at(0).class_id().compare("DDS:Auth:PKI-DH:1.0+Req") == 0) {
+            logInfo(SECURITY,
+                    "Begin receive handshake request from:" << message.message_identity().source_guid()
+                                                            << " to:" << message.destination_participant_key());
+        }
         if (message.destination_endpoint_key() != GUID_t::unknown()) {
             logDebug(SECURITY, "Bad ParticipantGenericMessage. destination_endpoint_key is not GUID_t::unknown()");
             return;
@@ -1317,6 +1402,17 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
         }
 
         if (remote_participant_info && participant_data) {
+            // Received a handshake request from larger GUID
+            if (remote_participant_info->auth_status_ != AUTHENTICATION_OK && message.message_data().size() == 1 &&
+                message.message_data().at(0).class_id().compare("DDS:Auth:PKI-DH:1.0+Req") == 0 &&
+                message.destination_participant_key() < message.related_message_identity().source_guid()) {
+                logInfo(SECURITY, "Received unexpected handshake request from larger GUID:"
+                                      << message.related_message_identity().source_guid()
+                                      << " to:" << message.destination_participant_key()
+                                      << " auth status:" << remote_participant_info->auth_status_);
+                (void)restore_discovered_participant_info(remote_participant_key, remote_participant_info);
+                return;
+            }
             if (remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REQUEST) {
                 assert(!remote_participant_info->handshake_handle_);
 
@@ -1351,7 +1447,9 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
                         remote_participant_info->change_sequence_number_ = SequenceNumber_t::unknown();
 
                         if (p_change != nullptr) {
+                            participant_stateless_message_writer_history_->set_fragments(p_change);
                             if (participant_stateless_message_writer_history_->add_change(p_change)) {
+
                                 remote_participant_info->change_sequence_number_ = p_change->sequenceNumber;
                                 remote_participant_info->handshake_requests_sent_++;
                             } else {
@@ -1390,6 +1488,19 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
                     return;
                 }
             } else if (remote_participant_info->auth_status_ == AUTHENTICATION_OK) {  // LCOV_EXCL_START
+                // Clear and re-authentication
+                if (message.message_data().size() == 1 &&
+                    message.message_data().at(0).class_id().compare("DDS:Auth:PKI-DH:1.0+Req") == 0) {
+                    logInfo(SECURITY, "Need reauthentication(AUTH_OK) for:" << message.message_identity().source_guid()
+                                                                            << " local:"
+                                                                            << message.destination_participant_key());
+                    // Remove ParticipantProxyData and its secure info
+                    remove_discovered_participant_info(remote_participant_info);
+                    // remove_participant(*participant_data);
+                    participant_->pdp()->remove_remote_participant(participant_data->m_guid,
+                                                                   ParticipantDiscoveryInfo::REMOVED_PARTICIPANT);
+                    return;
+                }
                 // Preconditions
                 if (message.related_message_identity().source_guid() !=
                     participant_stateless_message_writer_->getGuid()) {
@@ -1422,6 +1533,7 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
                     remote_participant_info->change_sequence_number_ = SequenceNumber_t::unknown();
 
                     if (p_change != nullptr) {
+                        participant_stateless_message_writer_history_->set_fragments(p_change);
                         if (participant_stateless_message_writer_history_->add_change(p_change)) {
                             remote_participant_info->change_sequence_number_ = p_change->sequenceNumber;
                             remote_participant_info->handshake_requests_sent_++;
@@ -1450,7 +1562,10 @@ void SecurityManager::process_participant_stateless_message(const CacheChange_t*
                 notify_participant_authorized(*participant_data);
             }
         } else {
-            logDebug(SECURITY, "Received Authentication message but not found related remote_participant_key");
+            logInfo(SECURITY, "Received Authentication message but not found related remote_participant_key:"
+                                  << remote_participant_key << " to:" << participant_->getGuid()
+                                  << " remote_participant_info ptr:" << (remote_participant_info ? true : false)
+                                  << " participant_data ptr:" << participant_data);
         }
     } else {
         logDebug(SECURITY, "Discarted ParticipantGenericMessage with class id " << message.message_class_id());
@@ -1687,6 +1802,13 @@ void SecurityManager::process_participant_volatile_message_secure(const CacheCha
 }
 void SecurityManager::ParticipantStatelessMessageListener::onNewCacheChangeAdded(
     vbs::dispatcher::SubstrateReader* sub_reader, const CacheChange_t* const change) {
+    if (change->readerGUID.entityId == participant_stateless_message_reader_entity_id) {
+        std::ostringstream oss;
+        oss << change->writerGUID << " " << change->readerGUID;
+        elogInfoKeyT(SECURITY, oss.str(),
+                     "New change added handshake message from " << change->writerGUID << " to " << change->readerGUID
+                                                                << " length " << change->serializedPayload.length);
+    }
     manager_.process_participant_stateless_message(change);
 
     RTPSReader* reader = static_cast<RTPSReader*>(sub_reader);
@@ -1811,6 +1933,8 @@ bool SecurityManager::check_guid_comes_from(const GUID_t& adjusted, const GUID_t
 
 void SecurityManager::match_builtin_endpoints(const ParticipantProxyData& participant_data) {
     uint32_t builtin_endpoints = participant_data.m_availableBuiltinEndpoints;
+    bool writer_added = false;
+    bool reader_added = false;
 
     if ((participant_stateless_message_reader_ != nullptr) &&
         (builtin_endpoints & BUILTIN_ENDPOINT_PARTICIPANT_STATELESS_MESSAGE_WRITER)) {
@@ -1827,6 +1951,7 @@ void SecurityManager::match_builtin_endpoints(const ParticipantProxyData& partic
         temp_stateless_writer_proxy_data_->m_qos.m_reliability.kind = BEST_EFFORT_RELIABILITY_QOS;
         temp_stateless_writer_proxy_data_->m_qos.m_durability.kind = VOLATILE_DURABILITY_QOS;
         participant_stateless_message_reader_->matched_writer_add(*temp_stateless_writer_proxy_data_);
+        writer_added = true;
     }
 
     if ((participant_stateless_message_writer_ != nullptr) &&
@@ -1844,6 +1969,14 @@ void SecurityManager::match_builtin_endpoints(const ParticipantProxyData& partic
         temp_stateless_reader_proxy_data_->m_qos.m_reliability.kind = BEST_EFFORT_RELIABILITY_QOS;
         temp_stateless_reader_proxy_data_->m_qos.m_durability.kind = VOLATILE_DURABILITY_QOS;
         participant_stateless_message_writer_->matched_reader_add(*temp_stateless_reader_proxy_data_);
+        reader_added = true;
+    }
+
+    if (!writer_added || !reader_added) {
+        elogError(SECURITY, RetCode_t::RETCODE_BAD_PARAMETER,
+                  "Available builtin endpoints mask 0x" << std::hex << builtin_endpoints << std::dec
+                                                        << " for remote:" << participant_data.m_guid
+                                                        << " local:" << participant_->getGuid());
     }
 }
 
@@ -2475,8 +2608,8 @@ bool SecurityManager::discovered_reader(const GUID_t& writer_guid, const GUID_t&
             (security_attributes.is_write_protected || security_attributes.is_read_protected)) {
             //!Do not match if read or write protection is enabled for this local endpoint
             logError(SECURITY, "reader security_attributes unmatch with plugin: "
-                                   << auth_status << "is_write_protected " << security_attributes.is_write_protected
-                                   << "is_read_protected " << security_attributes.is_read_protected);
+                                   << auth_status << " is_write_protected " << security_attributes.is_write_protected
+                                   << " is_read_protected " << security_attributes.is_read_protected);
             return false;
         }
 
@@ -2617,12 +2750,13 @@ bool SecurityManager::discovered_reader(const GUID_t& writer_guid, const GUID_t&
 
                                     if (CDRMessage::addParticipantGenericMessage(&aux_msg, message)) {
                                         change->serializedPayload.length = aux_msg.length;
-
+                                        participant_volatile_message_secure_writer_history_->set_fragments(change);
                                         // Send
                                         if (participant_volatile_message_secure_writer_history_->add_change(change)) {
                                             logDebug(SECURITY, "Process successful discovering remote reader "
                                                                    << remote_reader_data.guid());
                                             returned_value = true;
+
                                         } else {
                                             (void)participant_volatile_message_secure_writer_history_->release_change(
                                                 change);
@@ -2909,6 +3043,7 @@ bool SecurityManager::discovered_writer(const GUID_t& reader_guid, const GUID_t&
                                         change->serializedPayload.length = aux_msg.length;
 
                                         // Send
+                                        participant_volatile_message_secure_writer_history_->set_fragments(change);
                                         if (participant_volatile_message_secure_writer_history_->add_change(change)) {
                                             logDebug(SECURITY, "Process successful discovering remote writer "
                                                                    << remote_writer_data.guid());
@@ -3282,7 +3417,7 @@ bool SecurityManager::participant_authorized(const ParticipantProxyData& partici
         return false;
     }
 
-    logDebug(SECURITY, "Authorized participant " << participant_data.m_guid);
+    logInfo(SECURITY, "Authorized participant " << participant_data.m_guid);
 
     SecurityException exception;
     PermissionsHandle* remote_permissions = nullptr;
@@ -3445,21 +3580,22 @@ void SecurityManager::notify_participant_authorized(const ParticipantProxyData& 
     if (participant_->getAttributes().builtin.discovery_config.discoveryProtocol == DiscoveryProtocol_t::SIMPLE &&
         (part_type == edds::rtps::ParticipantType::SERVER || part_type == edds::rtps::ParticipantType::BACKUP)) {
         SecurityException exception;
-        // on_validation_failed(participant_data, exception);
+        // just like on_validation_failed and allow_unauthenticated process
         participant_->pdp()->notifyAboveRemoteEndpoints(participant_data, false);
 
         if (strlen(exception.what()) > 0) {
             elogError(SECURITY, RetCode_t::RETCODE_ERROR, exception.what());
         }
 
-        logDebug(SECURITY, "Authentication failed for participant " << participant_data.m_guid);
+        logInfo(SECURITY, "Authentication success for simple participant " << participant_data.m_guid);
 
         // Inform user about authenticated remote participant.
+        vbs::common::ParticipantListener* listener = participant_->getListener();
         if (participant_->getListener() != nullptr) {
             vbs::ParticipantAuthenticationInfo info;
-            info.status = vbs::ParticipantAuthenticationInfo::UNAUTHORIZED_PARTICIPANT;
+            info.status = vbs::ParticipantAuthenticationInfo::AUTHORIZED_PARTICIPANT;
             info.guid = participant_data.m_guid;
-            participant_->getListener()->onParticipantAuthentication(
+            listener->onParticipantAuthentication(
                 dynamic_cast<vbs::dispatcher::SubstrateParticipant*>(participant_->getUserRTPSParticipant()),
                 std::move(info));
         }
@@ -3576,9 +3712,11 @@ void SecurityManager::resend_handshake_message_token(const GUID_t& remote_partic
                     remote_participant_info->change_sequence_number_ = SequenceNumber_t::unknown();
 
                     if (p_change != nullptr) {
-                        logWarning(SECURITY, "Authentication handshake resent to participant "
-                                                 << remote_participant_key
-                                                 << "my auth:" << remote_participant_info->auth_status_);
+                        logInfo(SECURITY, "Authentication handshake resent to participant "
+                                              << remote_participant_key
+                                              << "my auth:" << remote_participant_info->auth_status_);
+                        participant_stateless_message_writer_history_->set_fragments(p_change);
+
                         if (participant_stateless_message_writer_history_->add_change(p_change)) {
                             remote_participant_info->change_sequence_number_ = p_change->sequenceNumber;
                             remote_participant_info->handshake_requests_sent_++;
@@ -3621,7 +3759,7 @@ void SecurityManager::on_validation_failed(const ParticipantProxyData& participa
         elogError(SECURITY, RetCode_t::RETCODE_ERROR, exception.what());
     }
 
-    logDebug(SECURITY, "Authentication failed for participant " << participant_data.m_guid);
+    logInfo(SECURITY, "Authentication failed for participant " << participant_data.m_guid);
 
     // Inform user about authenticated remote participant.
     vbs::common::ParticipantListener* listener = participant_->getListener();
@@ -3690,13 +3828,61 @@ void SecurityManager::onWriterChangeReceivedByAll(vbs::dispatcher::SubstrateWrit
     }
 }
 
+std::pair<uint32_t, uint32_t> SecurityManager::compute_authtoken(const GuidPrefix_t& src, const GuidPrefix_t& dst,
+                                                                 uint64_t seq, security::AuthToken& token,
+                                                                 const std::vector<uint8_t>& key, bool psk) {
+    uint32_t guid_size = GuidPrefix_t::size + EntityId_t::size;
+    std::vector<uint8_t> data(guid_size * 2, 0);
+
+    // {little guid | big guid}
+    if (src > dst) {
+        std::memcpy(data.data(), dst.value, GuidPrefix_t::size);
+        std::memcpy(data.data() + guid_size, src.value, GuidPrefix_t::size);
+    } else {
+        std::memcpy(data.data(), src.value, GuidPrefix_t::size);
+        std::memcpy(data.data() + guid_size, dst.value, GuidPrefix_t::size);
+    }
+
+    uint32_t id = token.max_blocks_per_session ? ((seq - 1) / token.max_blocks_per_session) : 0;
+
+    if (psk) {
+        return token.compute_authtoken(data, id);
+    } else {
+        return token.compute_authtoken(key, data, id);
+    }
+}
+
+void SecurityManager::insert_local_token(const GuidPrefix_t& key, uint32_t expected_token) {
+    std::lock_guard<vbs::shared_mutex> lock(local_token_mtx_);
+    auto it = local_auth_tokens_.find(key);
+    if (it == local_auth_tokens_.end()) {
+        security::AuthToken& token = local_auth_tokens_[key];
+        token.firstToken() = expected_token;
+        token.authToken(expected_token);
+    }
+}
+
+void SecurityManager::insert_remote_token(const GuidPrefix_t& key, uint32_t expected_token) {
+    std::lock_guard<vbs::shared_mutex> lock(remote_token_mtx_);
+    auto it = remote_auth_tokens_.find(key);
+    if (it == remote_auth_tokens_.end()) {
+        security::AuthToken& token = remote_auth_tokens_[key];
+        token.firstToken() = expected_token;
+        token.authToken(expected_token);
+    }
+}
+
 uint32_t SecurityManager::get_authtoken(const GuidPrefix_t& src, const GuidPrefix_t& dst, uint64_t seq) {
     uint32_t m_token = 0;
+    const std::vector<uint8_t> dummy_key(1, 0);
     const std::vector<uint8_t>* key = nullptr;
+    std::pair<uint32_t, uint32_t> expected {0, 0};
+    uint32_t remote_token = 0;
 
     VendorId_t vid;
     dst.get_vendor_id(vid);
     if (vid != c_VendorId_vbs && vid != c_VendorId_mvbs) {
+        logDebug(AUTHTOKEN, "vendorid is not vbs or mvbs:" << dst);
         return m_token;
     }
 
@@ -3707,41 +3893,49 @@ uint32_t SecurityManager::get_authtoken(const GuidPrefix_t& src, const GuidPrefi
         }
     }
 
-    std::lock_guard<vbs::shared_mutex> _(local_token_mtx_);
-    auto it = local_auth_tokens_.find(dst);
-    // Get token and update if necessary
-    // If the maximum number of blocks have been processed, generate a new token
-    if (it == local_auth_tokens_.end() ||
-        (it->second.max_blocks_per_session != 0 && seq > it->second.session_block_edge)) {
-        security::AuthToken& token = (it == local_auth_tokens_.end()) ? local_auth_tokens_[dst] : it->second;
-        uint32_t guid_size = GuidPrefix_t::size + EntityId_t::size;
-        std::vector<uint8_t> data(guid_size * 2, 0);
-        std::memcpy(data.data(), src.value, GuidPrefix_t::size);
-        std::memcpy(data.data() + guid_size, dst.value, GuidPrefix_t::size);
-        uint32_t id = token.max_blocks_per_session ? ((seq - 1) / token.max_blocks_per_session) : 0;
-        uint32_t expected = 0;
-        if (vid == c_VendorId_mvbs) {
-            expected = token.compute_authtoken(data, id);
+    {
+        std::lock_guard<vbs::shared_mutex> _(local_token_mtx_);
+        auto it = local_auth_tokens_.find(dst);
+        // Get token and update if necessary
+        // If the maximum number of blocks have been processed, generate a new token
+        if (it == local_auth_tokens_.end() ||
+            (it->second.max_blocks_per_session != 0 && seq > it->second.session_block_edge)) {
+            security::AuthToken& token = (it == local_auth_tokens_.end()) ? local_auth_tokens_[dst] : it->second;
+
+            expected = compute_authtoken(src, dst, seq, token, (key ? *key : dummy_key), vid == c_VendorId_mvbs);
+            if (src > dst) {
+                token.firstToken() = expected.second;
+                token.authToken(expected.second);
+                remote_token = expected.first;
+            } else {
+                token.firstToken() = expected.first;
+                token.authToken(expected.first);
+                remote_token = (src == dst ? expected.first : expected.second);
+            }
+            m_token = token.authToken();
+
+            // In any case, increment session block counter
+            if (it != local_auth_tokens_.end()) {
+                token.session_block_edge += token.max_blocks_per_session;
+            }
         } else {
-            expected = token.compute_authtoken(*key, data, id);
+            m_token = it->second.authToken();
+            logDebug(AUTHTOKEN, "find authtoken:" << src << "->" << dst);
         }
-        token.firstToken() = expected;
-        token.authToken(expected);
-        // In any case, increment session block counter
-        if (it != local_auth_tokens_.end()) {
-            token.session_block_edge += token.max_blocks_per_session;
-        }
-    } else {
-        m_token = it->second.authToken();
-        logDebug(AUTHTOKEN, "find authtoken:" << src << "->" << dst);
     }
+
+    insert_remote_token(dst, remote_token);
 
     return m_token;
 }
 
-bool SecurityManager::checkAuthToken(const GUID_t& fromGUID, const GUID_t& toGUID, uint64_t seq,
-                                     uint32_t auth_token) const {
-    GUID_t dst_guid;
+bool SecurityManager::checkAuthToken(const GUID_t& fromGUID, const GUID_t& toGUID, uint64_t seq, uint32_t auth_token) {
+    const GuidPrefix_t& src = fromGUID.guidPrefix;
+    GuidPrefix_t dst;
+    const std::vector<uint8_t> dummy_key(1, 0);
+    const std::vector<uint8_t>* key = nullptr;
+    std::pair<uint32_t, uint32_t> expected {0, 0};
+    uint32_t local_token = 0;
 
     if (auth_token == 0) {
         logDebug(AUTHTOKEN, "authtoken can't be zero " << fromGUID << "->" << toGUID);
@@ -3749,51 +3943,58 @@ bool SecurityManager::checkAuthToken(const GUID_t& fromGUID, const GUID_t& toGUI
     }
 
     VendorId_t vid;
-    fromGUID.get_vendor_id(vid);
+    src.get_vendor_id(vid);
+    if (vid != c_VendorId_vbs && vid != c_VendorId_mvbs) {
+        return true;
+    }
+
+    if (vid == c_VendorId_vbs) {
+        key = get_shared_key(src);
+        if (key == nullptr) {
+            return false;
+        }
+    }
+
     if (toGUID.guidPrefix == c_GuidPrefix_Unknown) {
-        dst_guid.guidPrefix = participant_->getGuid().guidPrefix;
+        dst = participant_->getGuid().guidPrefix;
     } else {
-        dst_guid.guidPrefix = toGUID.guidPrefix;
+        dst = toGUID.guidPrefix;
     }
 
-    std::lock_guard<vbs::shared_mutex> _(remote_token_mtx_);
-    auto it = remote_auth_tokens_.find(fromGUID.guidPrefix);
-    // Check token and update if necessary
-    if (it == remote_auth_tokens_.end() || auth_token != it->second.authToken()) {
-        security::AuthToken& token =
-            (it == remote_auth_tokens_.end()) ? remote_auth_tokens_[fromGUID.guidPrefix] : it->second;
+    {
+        std::lock_guard<vbs::shared_mutex> _(remote_token_mtx_);
+        auto it = remote_auth_tokens_.find(src);
+        // Check token and update if necessary
+        if (it == remote_auth_tokens_.end() || auth_token != it->second.authToken()) {
+            security::AuthToken& token = (it == remote_auth_tokens_.end()) ? remote_auth_tokens_[src] : it->second;
 
-        if (it != remote_auth_tokens_.end() && token.max_blocks_per_session == 0) {
-            logDebug(AUTHTOKEN, "Auth token check error " << fromGUID << "->" << toGUID);
-            return false;
-        }
-
-        uint32_t guid_size = GuidPrefix_t::size + EntityId_t::size;
-        std::vector<uint8_t> data(guid_size * 2, 0);
-
-        std::memcpy(data.data(), fromGUID.guidPrefix.value, GuidPrefix_t::size);
-        std::memcpy(data.data() + guid_size, dst_guid.guidPrefix.value, GuidPrefix_t::size);
-
-        uint32_t id = token.max_blocks_per_session ? ((seq - 1) / token.max_blocks_per_session) : 0;
-        uint32_t expected = 0;
-
-        if (vid == c_VendorId_mvbs) {
-            expected = token.compute_authtoken(data, id);
-        } else {
-            auto key = get_shared_key(fromGUID.guidPrefix);
-            if (key) {
-                expected = token.compute_authtoken(*key, data, id);
+            if (it != remote_auth_tokens_.end() && token.max_blocks_per_session == 0) {
+                logDebug(AUTHTOKEN, "Auth token check error " << fromGUID << "->" << toGUID);
+                return false;
             }
+
+            expected = compute_authtoken(src, dst, seq, token, (key ? *key : dummy_key), vid == c_VendorId_mvbs);
+            if (src > dst) {
+                token.firstToken() = expected.second;
+                token.authToken(expected.second);
+                local_token = expected.first;
+            } else {
+                token.firstToken() = expected.first;
+                token.authToken(expected.first);
+                local_token = (src == dst ? expected.first : expected.second);
+            }
+
+            if (auth_token != token.authToken()) {
+                logDebug(AUTHTOKEN, "Auth token check error " << fromGUID << "->" << toGUID);
+                return false;
+            }
+        } else {
+            logDebug(AUTHTOKEN, "Auth token check OK " << fromGUID << "->" << toGUID);
         }
-        token.firstToken() = expected;
-        token.authToken(expected);
-        if (auth_token != expected) {
-            logDebug(AUTHTOKEN, "Auth token check error " << fromGUID << "->" << dst_guid);
-            return false;
-        }
-    } else {
-        logDebug(AUTHTOKEN, "Auth token check OK " << fromGUID << "->" << dst_guid);
     }
+
+    insert_local_token(src, local_token);
+
     return true;
 }
 
@@ -3913,12 +4114,6 @@ bool SecurityManager::discovered_participant_without_handshake(const Participant
     }
 
     bool returnedValue = true;
-
-    if (remote_participant_info->auth_status_ == AUTHENTICATION_REQUEST_NOT_SEND ||
-        remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REQUEST) {
-        logDebug(SECURITY, "resend announceParticipantState to participant " << remote_participant_data.m_guid);
-        participant_->pdp()->announceParticipantState(false, false);
-    }
 
     if (remote_participant_info->auth_status_ == AUTHENTICATION_REQUEST_NOT_SEND ||
         remote_participant_info->auth_status_ == AUTHENTICATION_WAITING_REQUEST) {

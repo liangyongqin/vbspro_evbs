@@ -161,6 +161,9 @@ class LookupManager {
     Log::GuidMessageBriefsMap lookup_statistic_message_brief(const std::string& host_name, uint32_t pid,
                                                              const std::string& topic_name, uint32_t timeout);
 
+    std::string lookup_statistic_dserver_info(const std::string& host_name, const std::string& params,
+                                              uint32_t timeout);
+
     ReturnCode_t remoteConfig(const std::string& host_name, uint32_t pid, const std::string& params, uint32_t timeout);
 
     static ReturnCode_t localConfig(const std::string& params);
@@ -274,6 +277,7 @@ class LookupManager {
     std::map<ertps::rtps::SampleIdentity, std::promise<Log::GuidMessageBriefsMap>> msg_brief_promises_;
     std::map<ertps::rtps::SampleIdentity, std::promise<StatisticProxyInfos>> proxy_info_promises_;
     std::map<ertps::rtps::SampleIdentity, std::promise<ReturnCode_t>> remote_config_promises_;
+    std::map<ertps::rtps::SampleIdentity, std::promise<std::string>> dserver_info_promises_;
 
     /* TODO Uncomment if security is implemented.
      #if HAVE_SECURITY

@@ -25,6 +25,7 @@
 #include <openssl/pem.h>
 #include <openssl/err.h>
 #include <openssl/obj_mac.h>
+#include <openssl/rand.h>
 #include <edds/rtps/security/logging/Logging.h>
 #include <edds/rtps/messages/CDRMessage.h>
 #include <edds/rtps/builtin/data/ParticipantProxyData.h>
@@ -731,6 +732,13 @@ static bool sign_sha256(EVP_PKEY* private_key, const unsigned char* data, const 
         int ret = PKIDH::vbsauth.signSha256(data, data_length, signature);
         if (ret != VBSAuthErrorCode::NONE_ERROR || signature.size() > 512) {
             exception = _SecurityException_(std::string("vbsauth sign error") + std::to_string(ret));
+            elogError(SECURITY, RetCode_t::RETCODE_VBSAUTH_SIGN_ERROR, "Signature computation failed");
+        } else if (signature.empty()) {
+            exception = _SecurityException_("vbsauth sign error: empty signature");
+            elogError(SECURITY, RetCode_t::RETCODE_VBSAUTH_SIGN_ERROR, "Empty signature");
+        } else if (std::all_of(signature.begin(), signature.end(), [](auto x) { return x == 0; })) {
+            exception = _SecurityException_("vbsauth sign error: signature is all zeros");
+            elogError(SECURITY, RetCode_t::RETCODE_VBSAUTH_SIGN_ERROR, "All-zero signature");
         } else {
             returnedValue = true;
         }

@@ -41,6 +41,7 @@
 // #include <rtps/network/utils/external_locators.hpp>
 #include <rtps/participant/RTPSParticipantImpl.h>
 #include <edds/rtps/resources/TimedEvent.h>
+#include <history/WriterListener.h>
 
 using ParameterList = evbs::edds::dds::ParameterList;
 
@@ -57,6 +58,21 @@ bool PDPClientListener::check_discovery_conditions(ParticipantProxyData& /* part
     /* Do not check PID_DOMAIN_ID */
     /* Do not check PARTICIPANT_TYPE */
     return true;
+}
+
+PDPClientPUBListener::PDPClientPUBListener(PDPClient* in_PDP) : pdp_client_(in_PDP) {}
+
+PDPClient* PDPClientPUBListener::pdp_client() {
+    return pdp_client_;
+}
+
+void PDPClientPUBListener::onWriterChangeReceivedByAll(vbs::dispatcher::SubstrateWriter* const writer,
+                                                       CacheChange_t* change) {
+    (void)writer;
+    (void)change;
+    if (pdp_client()->connected_servers().size() < pdp_client()->remote_server_locators().size()) {
+        pdp_client()->restart_sync_timer();
+    }
 }
 
 } /* namespace rtps */

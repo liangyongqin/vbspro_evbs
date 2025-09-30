@@ -275,14 +275,8 @@ inline void RTPSMessageGroup::send() {
 
                 msgToSend = encrypt_msg_;
             }
-#endif  // if HAVE_SECURITY \
- \
-        // Add additional info after msg
-#if !defined(_WIN32)
-            if (add_trace_point_info()) {
-                trace_point_info_.clear();
-            }
-#endif
+#endif  // if HAVE_SECURITY
+
             if (!sender_->send(msgToSend)) {
                 return;
             }
@@ -302,27 +296,26 @@ void RTPSMessageGroup::flush_and_reset() {
 inline bool RTPSMessageGroup::check_and_maybe_flush(const GuidPrefix_t& destination_guid_prefix,
                                                     bool is_big_submessage) {
     assert(nullptr != sender_);
-    if (full_msg_->length > full_msg_->max_size / 2) {
+    bool has_cached_pkg = full_msg_->last_pos != RTPSMESSAGE_HEADER_SIZE;
+    if (full_msg_->length > full_msg_->max_size / 2 && has_cached_pkg) {
         uint32_t last_pos = full_msg_->last_pos;
         uint32_t last_length = full_msg_->pos - full_msg_->last_pos;
         full_msg_->pos = full_msg_->last_pos;
         full_msg_->length = full_msg_->last_pos;
-        flush();
-        current_dst_ = c_GuidPrefix_Unknown;
+        flush_and_reset();
         (void)add_info_dst_in_buffer(full_msg_, destination_guid_prefix);
         if (full_msg_->length + last_length > full_msg_->max_size / 2) {
-            elogError(RTPS_WRITER, RetCode_t::RETCODE_OUT_OF_RESOURCES,
-                      "Cannot add RTPS submesage to the CDRMessage. Buffer too small, last_length="
-                          << last_length << " msg len=" << full_msg_->length);
-            return false;
+            elogWarning(RTPS_WRITER, "Cannot add RTPS submesage to the CDRMessage. Buffer too small, last_length "
+                                         << last_length << " len " << full_msg_->length << " max "
+                                         << full_msg_->max_size / 2);
         }
-        memcpy(&full_msg_->buffer[full_msg_->pos], &full_msg_->buffer[last_pos], last_length);
+        memmove(&full_msg_->buffer[full_msg_->pos], &full_msg_->buffer[last_pos], last_length);
         full_msg_->pos += last_length;
         full_msg_->length += last_length;
     }
 
     if (is_big_submessage) {
-        flush();
+        flush_and_reset();
     }
     full_msg_->last_pos = full_msg_->pos;
     return true;
@@ -398,6 +391,7 @@ bool RTPSMessageGroup::add_auth_token_in_buffer(const GuidPrefix_t& dst, uint32_
     }
 
     if (token == 0 || endpoint_->getGuid().entityId == c_EntityId_SPDPWriter || dst.value[0] != c_VendorId_vbs[0]) {
+        logDebug(AUTHTOKEN, "send authtoken from source:" << endpoint_->getGuid() << " to destination:" << dst);
         return true;
     }
 
@@ -586,8 +580,7 @@ bool RTPSMessageGroup::add_data(CacheChange_t& change, bool enable_e2e, /*uint32
     uint32_t data_size = change.serializedPayload.length;
     if (data_exceeds_limitation(data_size, sent_bytes_limitation_, current_sent_bytes_, full_msg_->length)) {
         //flush_and_reset();
-        flush();
-        current_dst_ = c_GuidPrefix_Unknown;
+        flush_and_reset();
         throw limit_exceeded();
     }
 
@@ -655,21 +648,21 @@ bool RTPSMessageGroup::add_data(CacheChange_t& change, bool enable_e2e, /*uint32
     change_to_add.serializedPayload.data = nullptr;
     change_to_add.nonSerializedPayload.data = nullptr;
 #if !defined(WIN32)
-    if (trace_point_info_.trace_point_status == vbsutil::tracepoint::INVALID && trace_point_info_.topic_name == "" &&
-        trace_point_info_.vbs_version == 0) {
-        trace_point_info_.trace_point_status = change.trace_point_status;
-        trace_point_info_.topic_name = change.topic_name;
-        trace_point_info_.vbs_version = change.vbs_version;
-        trace_point_info_.domain_id = participant_->get_domain_id();
+    if (change.trace_point_status == vbsutil::tracepoint::ON_EXPORT) {
+        auto& trace_point_info = vbsutil::tracepoint::TracePointManager::get_trace_point_info();
+        if (trace_point_info.trace_point_status == vbsutil::tracepoint::INVALID) {
+            trace_point_info.trace_point_status = change.trace_point_status;
+            trace_point_info.topic_name = change.topic_name;
+            trace_point_info.vbs_version = change.vbs_version;
+            trace_point_info.domain_id = participant_->get_domain_id();
+        }
+
+        vbsutil::tracepoint::TracePointInfo::DataInfo tmp_info;
+        tmp_info.seq_num = static_cast<uint32_t>(change_to_add.sequenceNumber.to64long());
+        tmp_info.offset = change_to_add.serialized_data_offset;
+        tmp_info.length = change_to_add.serializedPayload.length;
+        trace_point_info.data_infos.emplace_back(tmp_info);
     }
-
-    TracePointInfo::DataInfo tmp_info;
-
-    tmp_info.seq_num = static_cast<uint32_t>(change_to_add.sequenceNumber.to64long());
-    tmp_info.offset = change_to_add.serialized_data_offset;
-    tmp_info.length = change_to_add.serializedPayload.length;
-
-    trace_point_info_.data_infos.emplace_back(tmp_info);
 #endif
 #if HAVE_SECURITY
     if (endpoint_->getAttributes().security_attributes().is_submessage_protected) {
@@ -718,8 +711,7 @@ bool RTPSMessageGroup::add_data_frag(CacheChange_t& change, const uint32_t fragm
     // Check limitation
     if (data_exceeds_limitation(fragment_size, sent_bytes_limitation_, current_sent_bytes_, full_msg_->length)) {
         //flush_and_reset();
-        flush();
-        current_dst_ = c_GuidPrefix_Unknown;
+        flush_and_reset();
         throw limit_exceeded();
     }
 
@@ -967,41 +959,6 @@ bool RTPSMessageGroup::create_gap_submessage(const SequenceNumber_t& gap_initial
 #endif  // if HAVE_SECURITY
     return true;
 }
-
-#if !defined(_WIN32)
-bool RTPSMessageGroup::add_trace_point_info() {
-    if (full_msg_ == nullptr) {
-        return false;
-    }
-    bool ret = true;
-    uint32_t offset = 0;
-    uint8_t trace_point_status = trace_point_info_.trace_point_status;
-    ret &= CDRMessage::addAdditionalData(full_msg_, &trace_point_status, sizeof(trace_point_status), offset);
-    if (trace_point_status == vbsutil::tracepoint::ON_EXPORT) {
-        uint32_t topic_name_size = static_cast<uint32_t>(trace_point_info_.topic_name.size());
-        uint32_t data_info_count = static_cast<uint32_t>(trace_point_info_.data_infos.size());
-        uint32_t additional_data_size = sizeof(trace_point_info_.vbs_version) + sizeof(topic_name_size) +
-                                        topic_name_size + sizeof(data_info_count) +
-                                        data_info_count * sizeof(TracePointInfo::DataInfo);
-        ret &= CDRMessage::addAdditionalData(full_msg_, &additional_data_size, sizeof(additional_data_size), offset);
-        ret &= CDRMessage::addAdditionalData(full_msg_, &topic_name_size, sizeof(topic_name_size), offset);
-        ret &= CDRMessage::addAdditionalData(full_msg_,
-                                             static_cast<void*>(const_cast<char*>(trace_point_info_.topic_name.data())),
-                                             topic_name_size, offset);
-        ret &= CDRMessage::addAdditionalData(full_msg_, &(trace_point_info_.vbs_version),
-                                             sizeof(trace_point_info_.vbs_version), offset);
-        ret &= CDRMessage::addAdditionalData(full_msg_, &(trace_point_info_.domain_id),
-                                             sizeof(trace_point_info_.domain_id), offset);
-        ret &= CDRMessage::addAdditionalData(full_msg_, &data_info_count, sizeof(data_info_count), offset);
-        for (auto& info : trace_point_info_.data_infos) {
-            ret &= CDRMessage::addAdditionalData(full_msg_, &(info.seq_num), sizeof(info.seq_num), offset);
-            ret &= CDRMessage::addAdditionalData(full_msg_, &(info.offset), sizeof(info.offset), offset);
-            ret &= CDRMessage::addAdditionalData(full_msg_, &(info.length), sizeof(info.length), offset);
-        }
-    }
-    return ret;
-}
-#endif
 
 bool RTPSMessageGroup::add_acknack(const SequenceNumberSet_t& SNSet, int32_t count, bool finalFlag) {
     assert(nullptr != sender_);

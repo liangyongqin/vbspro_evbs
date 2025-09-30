@@ -51,6 +51,10 @@
 #include <deps/common/SystemInfo.hpp>
 #include <edds/rtps/attributes/PropertyPolicy.h>
 
+#if HAVE_SECURITY
+#include <security/OpenSSLInit.hpp>
+#endif  // HAVE_SECURITY
+
 namespace evbs {
 namespace ertps {
 namespace rtps {
@@ -59,6 +63,9 @@ static void guid_prefix_create(uint32_t ID, GuidPrefix_t& guidP) {
     evbs::edds::rtps::GuidUtils::instance().guid_prefix_create(ID, guidP);
 }
 
+#if HAVE_SECURITY
+std::shared_ptr<security::OpenSSLInit> openssl_singleton_handler_ {security::OpenSSLInit::get_instance()};
+#endif  // HAVE_SECURITY
 std::mutex RTPSDomain::m_mutex;
 std::atomic<uint32_t> RTPSDomain::m_maxRTPSParticipantID(1U);
 std::vector<RTPSDomain::t_p_RTPSParticipant> RTPSDomain::m_RTPSParticipants;
@@ -160,6 +167,7 @@ RTPSParticipant* RTPSDomain::createParticipant(uint32_t domain_id, bool enabled,
         guidP.value[5] = static_cast<octet>((hash >> 8) & 0xFF);
         guidP.value[6] = static_cast<octet>((hash >> 16) & 0xFF);
         guidP.value[7] = static_cast<octet>((hash >> 24) & 0xFF);
+        guidP.value[11] |= 0x01U;
     }
 
     RTPSParticipant* p = new RTPSParticipant(nullptr);
@@ -212,8 +220,6 @@ RTPSParticipant* RTPSDomain::createParticipant(uint32_t domain_id, bool enabled,
 
 bool RTPSDomain::removeRTPSParticipant(RTPSParticipant* p) {
     if (p != nullptr) {
-        assert((p->mp_impl != nullptr) && "This participant has been previously invalidated");
-
         std::unique_lock<std::mutex> lock(m_mutex);
         for (auto it = m_RTPSParticipants.begin(); it != m_RTPSParticipants.end(); ++it) {
             if (it->second->getGuid().guidPrefix == p->getGuid().guidPrefix) {
@@ -440,7 +446,9 @@ RTPSWriter* RTPSDomainImpl::find_local_writer(const GUID_t& writer_guid) {
  * @returns true when intraprocess delivery is enabled, false otherwise.
  */
 bool RTPSDomainImpl::should_intraprocess_between(const GUID_t& local_guid, const GUID_t& matched_guid) {
-    if (!local_guid.is_on_same_process_as(matched_guid)) {
+    uint32_t local_pid =
+        local_guid.guidPrefix.is_guid_static() ? vbs::SystemInfo::instance().process_id() : local_guid.get_pid();
+    if (!local_guid.is_on_same_process_as(local_pid, matched_guid, matched_guid.get_pid())) {
         // Not on the same process, should not use intraprocess mechanism.
         return false;
     }

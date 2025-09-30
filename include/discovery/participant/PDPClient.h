@@ -169,6 +169,9 @@ class PDPClient : public PDP {
 
     bool get_participant_of_name(const std::string& participant_name, DiscoveryParticipantInfo& part_info) override;
 
+    // Restart the sync timer
+    void restart_sync_timer();
+
  protected:
     void update_builtin_locators() override;
 

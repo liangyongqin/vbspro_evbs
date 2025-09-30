@@ -189,8 +189,10 @@ ParticipantProxyData* PDPSimple::createParticipantProxyData(const ParticipantPro
     const ParticipantFilteringFlags_t& flags = m_discovery.discovery_config.ignoreParticipantFlags;
     const GUID_t& remote = participant_data.m_guid;
     const GUID_t& local = getLocalParticipantProxyData()->m_guid;
-    bool is_same_host = local.is_on_same_host_as(remote);
-    bool is_same_process = local.is_on_same_process_as(remote);
+    bool is_same_host =
+        local.is_on_same_host_as(getLocalParticipantProxyData()->m_hostId, remote, participant_data.m_hostId);
+    bool is_same_process =
+        local.is_on_same_process_as(getLocalParticipantProxyData()->m_pid, remote, participant_data.m_pid);
 
     if (flags != ParticipantFilteringFlags_t::NO_FILTER) {
         if (!is_same_host) {
@@ -344,6 +346,9 @@ bool PDPSimple::create_dcps_participant_endpoints() {
 #if HAVE_SECURITY
         mp_RTPSParticipant->set_endpoint_rtps_protection_supports(rtps_reader, false);
 #endif  // if HAVE_SECURITY
+        std::stringstream str;
+        str << rtps_reader->getGuid().guidPrefix << "|" << rtps_reader->getGuid().entityId;
+        rtps_reader->register_peroid_metrics(str.str());
     } else {
         elogError(RTPS_PDP, RetCode_t::RETCODE_ERROR, "'" << topic_name << "' builtin reader creation failed");
         reader.release();
@@ -371,7 +376,9 @@ bool PDPSimple::create_dcps_participant_endpoints() {
     if (mp_RTPSParticipant->createWriter(&rtps_writer, watt, writer.history_.get(), nullptr, writer_entity_id, true)) {
         writer.writer_ = dynamic_cast<StatelessWriter*>(rtps_writer);
         assert(nullptr != writer.writer_);
-
+        std::stringstream str;
+        str << rtps_writer->getGuid().guidPrefix << "|" << rtps_writer->getGuid().entityId;
+        rtps_writer->register_peroid_metrics(str.str());
 #if HAVE_SECURITY
         mp_RTPSParticipant->set_endpoint_rtps_protection_supports(rtps_writer, false);
 #endif  // if HAVE_SECURITY
@@ -425,6 +432,9 @@ bool PDPSimple::create_dcps_participant_secure_endpoints() {
     if (mp_RTPSParticipant->createReader(&rtps_reader, ratt, reader.payload_pool_, reader.history_.get(),
                                          reader.listener_.get(), reader_entity_id, true, false)) {
         reader.reader_ = dynamic_cast<StatefulReader*>(rtps_reader);
+        std::stringstream str;
+        str << rtps_reader->getGuid().guidPrefix << "|" << rtps_reader->getGuid().entityId;
+        rtps_reader->register_peroid_metrics(str.str());
         assert(nullptr != reader.reader_);
     } else {
         elogError(RTPS_PDP, RetCode_t::RETCODE_ERROR, "'" << topic_name << "' builtin reader creation failed");
@@ -444,6 +454,9 @@ bool PDPSimple::create_dcps_participant_secure_endpoints() {
     RTPSWriter* rtps_writer = nullptr;
     if (mp_RTPSParticipant->createWriter(&rtps_writer, watt, writer.history_.get(), nullptr, writer_entity_id, true)) {
         writer.writer_ = dynamic_cast<StatefulWriter*>(rtps_writer);
+        std::stringstream str;
+        str << rtps_writer->getGuid().guidPrefix << "|" << rtps_writer->getGuid().entityId;
+        rtps_writer->register_peroid_metrics(str.str());
         assert(nullptr != writer.writer_);
     } else {
         elogError(RTPS_PDP, RetCode_t::RETCODE_ERROR, "'" << topic_name << "' builtin writer creation failed");

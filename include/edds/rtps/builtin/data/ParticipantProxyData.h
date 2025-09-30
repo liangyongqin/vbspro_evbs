@@ -175,6 +175,8 @@ class ParticipantProxyData {
     TransportTypeKind transport_type;
 
     bool isCompatible = false;
+    uint16_t m_hostId = 0;
+    int32_t m_pid = 0;
     /**
      * Update the data.
      * @param pdata Object to copy the data from

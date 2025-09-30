@@ -26,7 +26,7 @@
 
 #include <ertps/attributes/TopicAttributes.h>
 #include <ertps/qos/ReaderQos.h>
-
+#include <history/RemoteEndpointInfo.h>
 #include <edds/rtps/attributes/WriterAttributes.h>
 #include <edds/rtps/attributes/RTPSParticipantAllocationAttributes.hpp>
 #include <edds/rtps/common/RemoteLocators.hpp>
@@ -78,6 +78,8 @@ class ReaderProxyData {
     RTPS_DllAPI bool has_locators() const {
         return (!remote_locators_.unicast.empty()) || (!remote_locators_.multicast.empty());
     }
+
+    RTPS_DllAPI void has_udp_dsf_locators(bool& take_udp_locator, uint32_t& queue_id);
 
     RTPS_DllAPI const RemoteLocatorList& remote_locators() const { return remote_locators_; }
 
@@ -246,8 +248,8 @@ class ReaderProxyData {
     RTPS_DllAPI void setIdlCrc16(std::string crc16_input) { m_crc16Idl = std::move(crc16_input); }
 
     /*locator是否已经过滤过，假如收包已经过滤过，后续无需再处理*/
-    void is_filtered(bool filter);
-    bool is_filtered() const;
+    void is_filtered(vbs::RemoteEndpointInfo::LocatorType type, bool filter);
+    bool is_filtered(vbs::RemoteEndpointInfo::LocatorType type) const;
 
     /*是否支持请求式，MVBS发现报文需要支持请求式*/
     void is_request_enable(bool enable);
@@ -255,6 +257,12 @@ class ReaderProxyData {
 
     bool type_plain() const { return m_type_plain; }
     void type_plain(bool plain) { m_type_plain = plain; }
+
+    void set_host_id(uint16_t host_id) { m_hostId = host_id; }
+    uint16_t get_host_id() const { return m_hostId; }
+
+    void set_pid(uint32_t pid) { m_pid = pid; }
+    int32_t get_pid() const { return m_pid; }
 
  private:
     //! GUID
@@ -283,12 +291,18 @@ class ReaderProxyData {
     //!Information on the content filter applied by the reader.
     vbsutil::xmlparser::ContentFilterProperty content_filter_;
     // 判断是否已经过滤locator
-    bool is_filtered_ = false;
+    bool is_filtered_[2] = {false};
 
     // 判断是否支持请求式, MVBS发现报文支持请求式
     bool is_request_enable_ = false;
 
     bool m_type_plain = false;
+
+    //! Host ID
+    uint16_t m_hostId = 0;
+
+    //! Process ID
+    int32_t m_pid = 0;
 };
 
 }  // namespace rtps

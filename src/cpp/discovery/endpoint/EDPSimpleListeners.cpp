@@ -80,17 +80,19 @@ void EDPBasePUBListener::add_writer_from_change(RTPSReader* reader, ReaderHistor
         if (temp_writer_data->guid().guidPrefix == edp->mp_RTPSParticipant->getGuid().guidPrefix) {
             return;
         }
-
+        bool take_locator = false;
         // LOAD INFORMATION IN DESTINATION WRITER PROXY DATA
-        auto copy_data_fun = [&temp_writer_data](WriterProxyData* data, bool updating,
-                                                 const ParticipantProxyData& participant_data,
-                                                 RTPSParticipantImpl* localparticipant) {
+        auto copy_data_fun = [&temp_writer_data, &take_locator](WriterProxyData* data, bool updating,
+                                                                const ParticipantProxyData& participant_data,
+                                                                RTPSParticipantImpl* localparticipant) {
             if (!temp_writer_data->has_locators()) {
                 if (participant_data.m_VendorId != c_VendorId_vbs) {
                     temp_writer_data->set_locators(participant_data.default_locators);
                 } else {
                     temp_writer_data->set_remote_locators(participant_data.default_locators, localparticipant, true);
                 }
+            } else {
+                take_locator = temp_writer_data->has_udp_locators();
             }
 
             if (updating && (!data->is_update_allowed(*temp_writer_data))) {
@@ -98,6 +100,13 @@ void EDPBasePUBListener::add_writer_from_change(RTPSReader* reader, ReaderHistor
             }
             *data = *temp_writer_data;
             data->setIdlCrc16((temp_writer_data->getIdlCrc16()).c_str());
+            if (participant_data.m_guid.guidPrefix.is_guid_static() && participant_data.m_hostId != 0) {
+                data->set_host_id(participant_data.m_hostId);
+                data->set_pid(participant_data.m_pid);
+            } else {
+                data->set_host_id(participant_data.m_guid.guidPrefix.get_host_id());
+                data->set_pid(participant_data.m_guid.guidPrefix.get_process_id());
+            }
             return true;
         };
 
@@ -116,7 +125,7 @@ void EDPBasePUBListener::add_writer_from_change(RTPSReader* reader, ReaderHistor
         if (writer_data != nullptr) {
             (void)edp->pairing_writer_proxy_with_any_local_reader(participant_guid, writer_data);
             if (nullptr != writer_added_callback) {
-                writer_added_callback(reader, change, writer_data->m_qos);
+                writer_added_callback(reader, change, writer_data->m_qos, take_locator);
             }
         } else  // NOT ADDED BECAUSE IT WAS ALREADY THERE
         {
@@ -175,23 +184,35 @@ void EDPBaseSUBListener::add_reader_from_change(RTPSReader* reader, ReaderHistor
         if (temp_reader_data->guid().guidPrefix == edp->mp_RTPSParticipant->getGuid().guidPrefix) {
             return;
         }
-
-        auto copy_data_fun = [&temp_reader_data, reader_added_callback](ReaderProxyData* data, bool updating,
-                                                                        const ParticipantProxyData& participant_data,
-                                                                        RTPSParticipantImpl* localparticipant) {
+        bool take_locator = false;
+        uint32_t queue_id = 0;
+        auto copy_data_fun = [&temp_reader_data, &take_locator, &queue_id](ReaderProxyData* data, bool updating,
+                                                                           const ParticipantProxyData& participant_data,
+                                                                           RTPSParticipantImpl* localparticipant) {
             if (!temp_reader_data->has_locators()) {
                 if (participant_data.m_VendorId != c_VendorId_vbs) {
                     temp_reader_data->set_locators(participant_data.default_locators);
                 } else {
                     temp_reader_data->set_remote_locators(participant_data.default_locators, localparticipant, true);
                 }
+            } else {
+                // Confirm whether it carries UDP locator to determine whether to forward it to mvbs
+                // Confirm whether the dsf locator is carried and complete the domain authentication
+                temp_reader_data->has_udp_dsf_locators(take_locator, queue_id);
             }
-
             if (updating && (!data->is_update_allowed(*temp_reader_data))) {
                 logWarning(RTPS_EDP, "Received incompatible update for ReaderQos. reader_guid = " << data->guid());
             }
             *data = *temp_reader_data;
             data->setIdlCrc16((temp_reader_data->getIdlCrc16()).c_str());
+
+            if (participant_data.m_guid.guidPrefix.is_guid_static() && participant_data.m_hostId != 0) {
+                data->set_host_id(participant_data.m_hostId);
+                data->set_pid(participant_data.m_pid);
+            } else {
+                data->set_host_id(participant_data.m_guid.guidPrefix.get_host_id());
+                data->set_pid(participant_data.m_guid.guidPrefix.get_process_id());
+            }
             return true;
         };
 
@@ -213,7 +234,7 @@ void EDPBaseSUBListener::add_reader_from_change(RTPSReader* reader, ReaderHistor
         {
             (void)edp->pairing_reader_proxy_with_any_local_writer(participant_guid, reader_data);
             if (nullptr != reader_added_callback) {
-                reader_added_callback(reader, change, reader_data->m_qos);
+                reader_added_callback(reader, change, reader_data->m_qos, take_locator, queue_id);
             }
         } else {
             logWarning(RTPS_EDP, "From UNKNOWN RTPSParticipant, removing");

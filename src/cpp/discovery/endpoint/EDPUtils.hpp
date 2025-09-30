@@ -88,6 +88,9 @@ class EDPUtils {
         if (created) {
             edp_reader.first = static_cast<StatefulReader*>(raux);
             edp_reader.first->setTopicName("TopicBuiltinEDP");
+            std::stringstream str;
+            str << edp_reader.first->getGuid().guidPrefix << "|" << edp_reader.first->getGuid().entityId;
+            edp_reader.first->register_peroid_metrics(str.str());
         } else {
             delete (edp_reader.second);
             edp_reader.second = nullptr;
@@ -119,6 +122,9 @@ class EDPUtils {
             }
             edp_writer.first->setTopicName("TopicBuiltinEDP");
             edp_writer.first->setSamplesPerHb(20);
+            std::stringstream str;
+            str << edp_writer.first->getGuid().guidPrefix << "|" << edp_writer.first->getGuid().entityId;
+            edp_writer.first->register_peroid_metrics(str.str());
         } else {
             delete (edp_writer.second);
             edp_writer.second = nullptr;

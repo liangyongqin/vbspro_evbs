@@ -16,6 +16,8 @@
 #define INCLUDE_EDDS_RTPS_BUILTIN_DISCOVERY_PARTICIPANT_PDPCLIENTLISTENER_H_
 
 #include <discovery/participant/PDPListener.h>
+#include <discovery/participant/PDPClient.h>
+#include <history/WriterListener.h>
 
 namespace evbs {
 namespace ertps {
@@ -39,6 +41,36 @@ class PDPClientListener : public PDPListener {
     bool check_discovery_conditions(ParticipantProxyData& pdata) override;
 };
 
+/*!
+ * Class PDPClientPUBListener, used to define the behavior when a new WriterProxyData is
+ * received.
+ * @ingroup DISCOVERY_MODULE
+ */
+class PDPClientPUBListener : public vbs::common::WriterListener {
+ public:
+    /*!
+         Constructor
+       * @param in_PDP Pointer to the PDPServer associated with this listener.
+       */
+    PDPClientPUBListener(PDPClient* in_PDP);
+
+    virtual ~PDPClientPUBListener() = default;
+
+    //! Pointer to the associated mp_SPDP;
+    PDPClient* pdp_client();
+
+    /*!
+       * This method is called when all the readers matched with this Writer acknowledge that a cache
+       * change has been received.
+       * @param writer Pointer to the RTPSWriter.
+       * @param change Pointer to the affected CacheChange_t.
+       */
+    void onWriterChangeReceivedByAll(vbs::dispatcher::SubstrateWriter* const writer, CacheChange_t* change) override;
+
+ protected:
+    //! Pointer to the associated mp_SPDP;
+    PDPClient* pdp_client_;
+};
 } /* namespace rtps */
 } /* namespace ertps */
 } /* namespace evbs */

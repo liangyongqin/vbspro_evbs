@@ -36,6 +36,7 @@
 // #include <rtps/network/utils/external_locators.hpp>
 #include <rtps/participant/RTPSParticipantImpl.h>
 #include <edds/rtps/resources/TimedEvent.h>
+#include <xmlparser/XMLParserPart.h>
 
 using ParameterList = evbs::edds::dds::ParameterList;
 
@@ -60,7 +61,10 @@ void PDPSecurityInitiatorListener::process_alive_data(ParticipantProxyData* old_
     if ((old_data == nullptr) ||
         (old_data && old_data->m_startTime != 0 && old_data->m_startTime != new_data.m_startTime)) {
         if (old_data != nullptr) {
-            old_data->m_startTime = new_data.m_startTime;
+            parent_pdp_->mp_EDP->removeRemoteEndpoints(old_data);
+            old_data->updateData(new_data);
+            parent_pdp_->update_guid_startTime(new_data.m_guid.guidPrefix, new_data.m_startTime);
+            parent_pdp_->mp_EDP->assignRemoteEndpoints(*old_data, true);
         }
         auto callback_data = new_data;
         reader->getMutex().unlock();
@@ -71,6 +75,8 @@ void PDPSecurityInitiatorListener::process_alive_data(ParticipantProxyData* old_
         const security::ParticipantSecurityAttributes& sec_attrs =
             parent_pdp_->getRTPSParticipant()->security_attributes();
         bool green_light = ((sec_attrs.mask() & ~PARTICIPANT_SECURITY_ATTRIBUTES_FLAG_IS_VALID) == 0);
+        const bool permissive = !vbsutil::xmlparser::XMLParserpart::is_enforcing();
+        green_light = green_light && permissive;  // No encryption and permissive
 
         bool ret = (parent_pdp_->getRTPSParticipant()->security_manager().discovered_participant(callback_data) ||
                     green_light);

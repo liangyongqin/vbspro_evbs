@@ -206,20 +206,29 @@ bool RTPSMessageCreator::addSubmessageInfoE2E(CDRMessage_t* msg, const EntityId_
 
 #ifdef BATCH_SEND_ENABLE
     if (!change.batch_send) {
-        crc = e2eCommon::calculateCRC32P4(change.serializedPayload.data, length);
+        crc = e2eCommon::calculateCRC32P4(change.serializedPayload.data, length, readerId, change.writerGUID.entityId,
+                                          change.sequenceNumber);
     } else {
-        uint32_t len = 0U;
-        for (auto it = change.batch_changes.begin(); it != change.batch_changes.end(); it++) {
-            crc = e2eCommon::calculateCRC32P4(crc, (*it)->serializedPayload.data, (*it)->serializedPayload.length,
-                                              it == change.batch_changes.begin());
-            len += (*it)->serializedPayload.length;
+        // uint32_t len = 0U;
+        // for (auto it = change.batch_changes.begin(); it != change.batch_changes.end(); it++) {
+        //     crc = e2eCommon::calculateCRC32P4(crc, (*it)->serializedPayload.data, (*it)->serializedPayload.length,
+        //                                       it == change.batch_changes.begin());
+        //     len += (*it)->serializedPayload.length;
+        // }
+        // uint32_t align = (4U - len % 4U) & 3U;
+        // octet zero_byte = 0U;
+        // for (uint32_t i = 0U; i < align; i++) {
+        //     crc = e2eCommon::calculateCRC32P4(crc, &zero_byte, 1U);
+        // }
+        // crc = e2eCommon::calculateCRC32P4(crc, counter, app_id);
+        {
+            uint32_t sample_info_len = change.batchSampleCount * RTPSMESSAGE_SAMPLE_INFO_SIZE;
+            if (change.serializedPayload.length >= sample_info_len) {
+                crc = e2eCommon::calculateCRC32P4(change.serializedPayload.data + sample_info_len,
+                                            change.serializedPayload.length - sample_info_len, change.writerGUID.entityId,
+                                            change.readerGUID.entityId, change.sequenceNumber);
+            }
         }
-        uint32_t align = (4U - len % 4U) & 3U;
-        octet zero_byte = 0U;
-        for (uint32_t i = 0U; i < align; i++) {
-            crc = e2eCommon::calculateCRC32P4(crc, &zero_byte, 1U);
-        }
-        crc = e2eCommon::calculateCRC32P4(crc, counter, app_id);
     }
 #else
     crc = e2eCommon::calculateCRC32P4(change.serializedPayload.data, length, readerId, change.writerGUID.entityId,

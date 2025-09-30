@@ -22,6 +22,7 @@
 #include <cstring>
 #include <string>
 #include <regex>
+#include <unordered_set>
 #include <elog/Log.hpp>
 #include <elog/ExceptionCode.hpp>
 #include <elog/ReturnCode.hpp>
@@ -128,6 +129,35 @@ static long double to_float(const DDSFilterValue& value) {
 static void to_string_value(const DDSFilterValue& in, vbsutil::xmlparser::string_255& out) {
     assert(DDSFilterValue::ValueKind::CHAR == in.kind);
     out.assign(&in.char_value, 1);
+}
+
+static std::string transform_from_like_expression_to_regex(const std::string& expr) {
+    static std::unordered_set<char> special_chars_in_regex = {
+        '.', '*', '+', '?', '(', ')', '[', ']', '{', '}', '^', '$', '|'
+    };
+    std::string res;
+    const int n = expr.size();
+    for (int i = 0; i < n; ++i) {
+        if (special_chars_in_regex.find(expr[i]) != special_chars_in_regex.end()) {
+            res += '\\';  // Escape the special character
+            res += expr[i];
+        } else if (expr[i] == '%') {
+            res += ".*";  // Replace % with .*
+        } else if (expr[i] == '_') {
+            res += '.';  // Replace _ with .
+        } else if (expr[i] == '\\') {
+            if (i + 1 < n) { // has next character
+                ++i;
+                if (special_chars_in_regex.count(expr[i]) || expr[i] == '\\') {
+                    res += '\\';
+                }
+                res += expr[i];
+            }
+        } else {
+            res += expr[i];  // Keep the character as is
+        }
+    }
+    return res;
 }
 
 void DDSFilterValue::copy_from(const DDSFilterValue& other, bool copy_regular_expression) noexcept {
@@ -281,10 +311,7 @@ void DDSFilterValue::value_has_changed() {
         }
 
         if (RegExpKind::LIKE == regular_expr_kind_) {
-            expr = std::regex_replace(expr, std::regex("\\*"), ".*");
-            expr = std::regex_replace(expr, std::regex("\\?"), ".");
-            expr = std::regex_replace(expr, std::regex("%"), ".*");
-            expr = std::regex_replace(expr, std::regex("_"), ".");
+            expr = transform_from_like_expression_to_regex(expr);
         }
 
         regular_expr_.reset(new std::regex(expr));

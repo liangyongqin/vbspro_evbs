@@ -56,31 +56,6 @@ TransportFactory::~TransportFactory() {
 }
 
 std::shared_ptr<TransportFactory> TransportFactory::get_instance() {
-#if 0
-        /*
-     * The first time an interprocess synchronization object is created by boost, a singleton is
-     * instantiated and its destructor is registered with std::atexit(&atexit_work).
-     *
-     * We need to ensure that the boost singleton is destroyed after the instance of
-     * TransportFactory, to ensure that the interprocess objects keep working until all the
-     * participants are destroyed.
-     *
-     * We achieve this behavior by having an static instance of an auxiliary struct that
-     * instantiates a synchronization object on the constructor, just to ensure that the boost
-     * singleton is instantiated before the TransportFactory.
-     */
-    struct AuxiliaryBoostFunctor {
-        AuxiliaryBoostFunctor() {
-            try {
-                const boost::interprocess::interprocess_mutex mtx;
-            } catch (const boost::interprocess::interprocess_exception& e) {
-                std::cerr << e.what() << '\n';
-            }
-        }
-    };
-    static const AuxiliaryBoostFunctor boost_functor;
-#endif
-
     // Note we need a custom deleter, since the destructor is protected.
     static const std::shared_ptr<TransportFactory> instance(new TransportFactory(),
                                                             [](TransportFactory* const p) { delete p; });
@@ -156,6 +131,7 @@ bool TransportFactory::UnregisterTransport(std::string name, TransmitorType type
                 (*array_it).second.at(static_cast<unsigned int>(type)) = nullptr;
                 transport->m_receiverResourceList_.clear();
                 transport->m_sendResourceList_.clear();
+                transport->m_sendResourceMap_.clear();
                 delete transport->transmitor_;
                 delete transport;
             }
@@ -168,6 +144,7 @@ bool TransportFactory::UnregisterTransport(std::string name, TransmitorType type
                     (*array_it).second.at(i) = nullptr;
                     transport->m_receiverResourceList_.clear();
                     transport->m_sendResourceList_.clear();
+                    transport->m_sendResourceMap_.clear();
                     delete transport->transmitor_;
                     delete transport;
                 }
@@ -321,6 +298,16 @@ std::shared_ptr<ReceiverResource> TransportFactory::BuildReceiverResources(std::
     }
 
     return nullptr;
+}
+
+bool TransportFactory::DestroyReceiverResources(std::string name, Locator_t& local) {
+    std::lock_guard<std::mutex> guard(mtx_transport_);
+    Transport* ptransport = GetTransport(std::move(name), LocatorTypeToTransportType(local.kind));
+    if (ptransport) {
+        ptransport->transmitor()->CloseInputChannel(local);
+        return true;
+    }
+    return false;
 }
 
 bool TransportFactory::Send(std::string name, unsigned char* data, uint32_t dataLength,

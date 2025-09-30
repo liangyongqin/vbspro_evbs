@@ -38,6 +38,7 @@
 #include <discovery/participant/PDPServer.hpp>
 // #include <rtps/network/utils/external_locators.hpp>
 #include <rtps/participant/RTPSParticipantImpl.h>
+#include <deps/common/SystemInfo.hpp>
 
 namespace evbs {
 namespace ertps {
@@ -93,25 +94,13 @@ bool PDPServerCompatibleListener::isReconstructMsg(vbs::dispatcher::SubstrateRea
 
         Time_t startTime;
         if (participant_data.readStartTimeFromCDRMessage(&msg, startTime)) {
-
-            // At this point we can release reader lock.
-            reader->getMutex().unlock();
-
             // Grant atomic access to PDP inherited proxies database
-            std::unique_lock<std::recursive_mutex> lock(*pdp_server()->getMutex());
+            std::lock_guard<std::recursive_mutex> lock(*pdp_server()->startTime_mutex);
 
             // Check if participant proxy already exists (means the DATA(p) brings updated info)
-            ParticipantProxyData* pdata = nullptr;
-            for (ParticipantProxyData* it : pdp_server()->participant_proxies_) {
-                if (guid == it->m_guid) {
-                    pdata = it;
-                    break;
-                }
-            }
+            auto it = pdp_server()->pdata_startTime.find(guid.guidPrefix);
             logDebug(RTPS_PDP_LISTENER, "Check startup time: " << guid);
-
-            if (pdata && pdata->m_startTime != 0 && pdata->m_startTime != startTime) {
-                logDebug(RTPS_PDP_LISTENER, "Check startup time: " << pdata->m_startTime << "startTime: " << startTime);
+            if (it != pdp_server()->pdata_startTime.end() && it->second != 0 && it->second != startTime) {
                 return true;
             }
         }
@@ -197,6 +186,8 @@ void PDPServerCompatibleListener::onNewCacheChangeAdded(vbs::dispatcher::Substra
             if (participant_data.m_domain_id == DOMAIN_ID_UNKNOWN) {
                 participant_data.m_domain_id =
                     pdp_server()->getRTPSParticipant()->getDomainIdFromePort(change->dst_port);
+                logDebug(RTPS_PDP_LISTENER, "Domain ID is unknown, setting to " << participant_data.m_domain_id
+                                                                                << " from port " << change->dst_port);
             }
 
             std::string participant_type_str;
@@ -207,9 +198,14 @@ void PDPServerCompatibleListener::onNewCacheChangeAdded(vbs::dispatcher::Substra
             logDebug(RTPS_PDP_LISTENER, "Compatible Participant type " << participant_type_str);
             bool is_simple = ret.second;
             bool is_client = true;
+            bool is_local = true;
+            bool is_mvbs = participant_data.m_VendorId == c_VendorId_mvbs;
 
-            bool is_local = pdp_server()->getRTPSParticipant()->getGuid().is_on_same_host_as(writer_guid);
-
+            // For dynamic GUIDs without PID_HOSTID_PID_INFO, extract host_id and pid from the GUID.
+            if (!participant_data.m_guid.guidPrefix.is_guid_static()) {
+                participant_data.m_hostId = participant_data.m_guid.guidPrefix.get_host_id();
+                participant_data.m_pid = participant_data.m_guid.guidPrefix.get_process_id();
+            }
             // In case a new changes arrives from a local entity, but the ParticipantProxyData already exists
             //  because we know it from other server
             bool was_local = true;
@@ -220,12 +216,13 @@ void PDPServerCompatibleListener::onNewCacheChangeAdded(vbs::dispatcher::Substra
             if (!pdp_server()->discovery_db().backup_in_progress()) {
                 // Notify the DiscoveryDataBase
                 if (pdp_server()->discovery_db().update(
-                        change.get(), ddb::DiscoveryParticipantChangeData(
-                                          participant_data.metatraffic_locators, is_client, is_local, is_simple, false,
-                                          participant_type_str == edds::rtps::ParticipantType::SUPER_CLIENT,
-                                          participant_data.m_domain_id, participant_data.m_participantName,
-                                          participant_data.m_startTime, participant_data.m_leaseDuration,
-                                          participant_data.transport_type))) {
+                        change.get(),
+                        ddb::DiscoveryParticipantChangeData(
+                            participant_data.metatraffic_locators, is_client, is_local, is_simple, is_mvbs, false,
+                            participant_type_str == edds::rtps::ParticipantType::SUPER_CLIENT,
+                            participant_data.m_domain_id, participant_data.m_participantName,
+                            participant_data.m_startTime, participant_data.m_leaseDuration,
+                            participant_data.transport_type))) {
                     // Remove change from PDP reader history, but do not return it to the pool. From here on, the
                     // discovery database takes ownership of the CacheChange_t. Henceforth there are no references to
                     // the change. Take change ownership away from the unique pointer, so that its destruction does not
@@ -273,21 +270,26 @@ void PDPServerCompatibleListener::onNewCacheChangeAdded(vbs::dispatcher::Substra
                 // TODO: pending avoid builtin connections on client info relayed by other server
 
                 logDebug(RTPS_PDP_LISTENER, "Compatible Registering a new participant: " << guid);
-
                 // Create a new participant proxy entry
                 pdata = pdp_server()->createParticipantProxyData(participant_data, writer_guid);
                 // Realease PDP mutex
                 lock.unlock();
 
+                // If the participant is on the same host as the PDP server, add it to the monitored process
+                if (pdp_server()->getRTPSParticipant()->getGuid().is_on_same_host_as(
+                        vbs::SystemInfo::instance().host_id(), guid, participant_data.m_hostId)) {
+                    pdp_server()->add_monitored_process(participant_data.m_pid, guid);
+                }
+
                 // All local builtins are connected, the database will avoid any EDP DATA to be send before having PDP
                 // DATA acknowledgement. Non-local SERVERs will also be connected
-                if (pdata && (is_local || is_simple)) {
+                if (pdata && is_local) {
                     pdp_server()->assignRemoteEndpoints(pdata);
                     need_notify = true;
                 }
             }
             // Case ParticipantProxyData already exists but was known remotely and now must be local
-            else if ((is_local || is_simple) && !was_local) {
+            else if (is_local && !was_local) {
                 // Realease PDP mutex
                 lock.unlock();
 
@@ -300,7 +302,7 @@ void PDPServerCompatibleListener::onNewCacheChangeAdded(vbs::dispatcher::Substra
                 if (pdata->m_startTime != 0 && pdata->m_startTime != participant_data.m_startTime) {
                     // All local builtins are connected, the database will avoid any EDP DATA to be send before having PDP
                     // DATA acknowledgement. Non-local SERVERs will also be connected
-                    if (is_local || is_simple) {
+                    if (is_local) {
                         pdp_server()->discovery_db().delete_entities_of_participant(guid);
                         pdp_server()->remove_remote_all_entities(
                             pdata, pdata->m_guid, ParticipantDiscoveryInfo::REMOVED_PARTICIPANT, nullptr);
@@ -317,13 +319,14 @@ void PDPServerCompatibleListener::onNewCacheChangeAdded(vbs::dispatcher::Substra
                 }
                 // Update proxy
                 pdata->updateData(participant_data);
+                pdp_server()->update_guid_startTime(participant_data.m_guid.guidPrefix, participant_data.m_startTime);
                 pdata->isAlive = true;
                 // Realease PDP mutex
                 lock.unlock();
 
                 // TODO: pending client liveliness management here
                 // Included form symmetry with PDPListener to profit from a future updateInfoMatchesEDP override
-                if (pdp_server()->updateInfoMatchesEDP() && (is_local || is_simple)) {
+                if (pdp_server()->updateInfoMatchesEDP() && is_local) {
                     pdp_server()->mp_EDP->assignRemoteEndpoints(*pdata, true);
                 }
             }

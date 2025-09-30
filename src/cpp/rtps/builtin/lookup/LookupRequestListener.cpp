@@ -325,6 +325,25 @@ void LookupRequestListener::remoteConfig(Lookup_Request& request) {
              " Received host process cmd request. host name " << host_name << " result " << out.result_);
 }
 
+void LookupRequestListener::getDServerInfo(Lookup_Request& request) {
+    Lookup_getDServerInfo_Result out {};
+    std::string host_name = vbs::SystemInfo::get_hostname();
+    if (request.data.remoteConfig().host_name != host_name ||
+        (tlm_->get_discovery_protocol() != ertps::rtps::DiscoveryProtocol::SERVER)) {
+        return;
+    }
+
+    out.infos_ = tlm_->participant_->get_db_info(false);
+
+    Lookup_Reply* reply = static_cast<Lookup_Reply*>(tlm_->reply_type_.create_data());
+    reply->data.dserverInfo(out);
+    reply->header.requestId = request.header.requestId;
+
+    (void)tlm_->send_reply(*reply);
+    tlm_->reply_type_.delete_data(reply);
+    logDebug(LOOKUP_SERVICE, " Received host cmd request for dserver info. host name " << host_name);
+}
+
 void LookupRequestListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateReader* sub_reader,
                                                   const CacheChange_t* const changeIN) {
     logDebug(LOOKUP_SERVICE, "Received LookupRequestListener.");
@@ -377,6 +396,9 @@ void LookupRequestListener::onNewCacheChangeAdded(vbs::dispatcher::SubstrateRead
                 break;
             case Statistic_remoteConfig_Hash:
                 remoteConfig(request);
+                break;
+            case Statistic_getDServerInfo_Hash:
+                getDServerInfo(request);
                 break;
             case Lookup_getTypeInfo_Hash: {
                 tlm_->type_info_reply(request.data.getTypeInfo().type_name, request.header.requestId);

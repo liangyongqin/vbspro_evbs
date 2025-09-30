@@ -49,6 +49,7 @@ const char* xmlString::RTPS = "rtps";
 const char* xmlString::TYPES = "types";
 const char* xmlString::LOG = "log";
 const char* xmlString::ALLOWED_TOPIC = "allowed_topic";
+const char* xmlString::SECURITY = "security";
 
 const char* xmlString::TRANSPORT_DESCRIPTOR = "transport_descriptor";
 const char* xmlString::TRANSPORT_ID = "transport_id";
@@ -311,6 +312,7 @@ const char* xmlString::_STATIC = "STATIC";
 const char* xmlString::_CLIENT = "CLIENT";
 const char* xmlString::_SUPER_CLIENT = "SUPER_CLIENT";
 const char* xmlString::_SERVER = "SERVER";
+const char* xmlString::_BACKUP = "BACKUP";
 const char* xmlString::PUBWRITER_SUBREADER = "PUBWRITER_SUBREADER";
 const char* xmlString::PUBREADER_SUBWRITER = "PUBREADER_SUBWRITER";
 const char* xmlString::STATIC_ENDPOINT_XML = "staticEndpointXMLFilename";
@@ -327,6 +329,7 @@ const char* xmlString::DOMAIN_IDS = "domain_ids";
 const char* xmlString::SHARED_DIR = "shared_dir";
 const char* xmlString::MAX_DOMAINS = "max_domains";
 const char* xmlString::DEST_ORDER = "destinationOrder";
+const char* xmlString::IS_COMPATIBLE = "isCompatible";
 const char* xmlString::DOMAIN_ID_LIST = "domainIdList";
 
 // Endpoint parser

@@ -62,6 +62,7 @@ class xmlString {
     static const char* TYPES;
     static const char* LOG;
     static const char* ALLOWED_TOPIC;
+    static const char* SECURITY;
 
     static const char* TRANSPORT_DESCRIPTOR;
     static const char* TRANSPORT_ID;
@@ -323,6 +324,7 @@ class xmlString {
     static const char* _CLIENT;
     static const char* _SUPER_CLIENT;
     static const char* _SERVER;
+    static const char* _BACKUP;
     static const char* PUBWRITER_SUBREADER;
     static const char* PUBREADER_SUBWRITER;
     static const char* STATIC_ENDPOINT_XML;
@@ -339,6 +341,7 @@ class xmlString {
     static const char* SHARED_DIR;
     static const char* MAX_DOMAINS;
     static const char* DEST_ORDER;
+    static const char* IS_COMPATIBLE;
     static const char* DOMAIN_ID_LIST;
     // Endpoint parser
     static const char* STATICDISCOVERY;

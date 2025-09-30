@@ -47,9 +47,9 @@ class AuthToken {
     uint64_t max_blocks_per_session = 0U;  // config when the token update
     uint64_t session_block_edge = 0U;
 
-    uint32_t compute_authtoken(const std::vector<uint8_t>& key, std::vector<uint8_t>& data, const uint32_t block_id);
+    std::pair<uint32_t, uint32_t> compute_authtoken(const std::vector<uint8_t>& key, std::vector<uint8_t>& data, const uint32_t block_id);
 
-    uint32_t compute_authtoken(std::vector<uint8_t>& data, const uint32_t block_id);
+    std::pair<uint32_t, uint32_t> compute_authtoken(std::vector<uint8_t>& data, const uint32_t block_id);
 
     void reset();
 

@@ -29,11 +29,13 @@
 #include <edds/rtps/common/GuidPrefix_t.hpp>
 #include <edds/rtps/common/RemoteLocators.hpp>
 #include <rtps/common/GuidUtils.hpp>
-
 #include <discovery/database/DiscoveryDataBase.hpp>
 #include <discovery/participant/PDPServer.hpp>
 #include <nlohmann/json.hpp>
 #include <discovery/database/backup/SharedBackupFunctions.hpp>
+#if !defined(ANDROID) && !defined(_WIN32)
+#include "shm_heap_wrapper.h"
+#endif
 #if defined(_WIN32)
 typedef unsigned int uint;
 #endif
@@ -51,6 +53,8 @@ DiscoveryDataBase::DiscoveryDataBase(RTPSParticipantImpl* participantImpl)
       server_acked_by_all_(true),
       enabled_(true),
       new_updates_(0),
+      new_updates_pdp_acked_(0),
+      processing_routine_(false),
       processing_backup_(false),
       is_persistent_(false),
       pdp_(nullptr) {
@@ -175,13 +179,6 @@ bool DiscoveryDataBase::pdp_is_relevant(const CacheChange_t& change, const GUID_
     // Get identity of the participant that generated the DATA(p|Up)
     GuidPrefix_t change_guid_prefix = guid_from_change(&change).guidPrefix;
 
-    // Own DATA(p|Up) is always relevant for remote PDP readers. Server's PDP ReaderProxy will never
-    // be queried for relevance, since Participant's own PDP writer and reader are not matched,
-    // and there for there is no ReaderProxy for participant's own PDP reader.
-    if (server_guid_prefix_ == change_guid_prefix) {
-        return true;
-    }
-
     // Lock(shared mode) mutex locally
     std::lock_guard<std::recursive_mutex> lock(mutex_);
 
@@ -191,8 +188,14 @@ bool DiscoveryDataBase::pdp_is_relevant(const CacheChange_t& change, const GUID_
         // in NOT_ALIVE case the set_disposal unmatches every participant
         auto reader_part = participants_.find(reader_guid.guidPrefix);
         if (reader_part != participants_.end()) {
+            if (server_guid_prefix_ == change_guid_prefix) {
+                logDebug(DISCOVERY_DATABASE, "Server's PDP is relevant for remote PDP readers"
+                                                 << change_guid_prefix << " to " << reader_guid.guidPrefix << " "
+                                                 << it->second.is_relevant_participant(reader_guid.guidPrefix));
+                return it->second.is_relevant_participant(reader_guid.guidPrefix);
+            }
             return (it->second.is_relevant_participant(reader_guid.guidPrefix) &&
-                    (!it->second.is_matched(reader_guid.guidPrefix) || reader_part->second.is_simple()));
+                    !it->second.is_matched(reader_guid.guidPrefix));
         }
     }
     // Not relevant
@@ -217,8 +220,17 @@ bool DiscoveryDataBase::edp_publications_is_relevant(const CacheChange_t& change
     auto itw = writers_.find(change_guid);
     if (itw != writers_.end()) {
         // it is relevant if the ack has not been received yet
-        return (itw->second.is_relevant_participant(reader_guid.guidPrefix) &&
-                !itw->second.is_matched(reader_guid.guidPrefix));
+        if (!itw->second.is_relevant_participant(reader_guid.guidPrefix) ||
+            itw->second.is_matched(reader_guid.guidPrefix)) {
+            return false;
+        }
+        // EDP without locator is not forwarded to mvbs
+        auto reader_part = participants_.find(reader_guid.guidPrefix);
+        if (reader_part != participants_.end() && reader_part->second.is_mvbs()) {
+            return itw->second.take_locator();
+        }
+
+        return true;
     }
     // not relevant
     return false;
@@ -243,8 +255,25 @@ bool DiscoveryDataBase::edp_subscriptions_is_relevant(const CacheChange_t& chang
     auto itr = readers_.find(change_guid);
     if (itr != readers_.end()) {
         // it is relevant if the ack has not been received yet
-        return (itr->second.is_relevant_participant(reader_guid.guidPrefix) &&
-                !itr->second.is_matched(reader_guid.guidPrefix));
+        if (!itr->second.is_relevant_participant(reader_guid.guidPrefix) ||
+            itr->second.is_matched(reader_guid.guidPrefix)) {
+            return false;
+        }
+        // EDP without locator is not forwarded to mvbs
+        auto reader_part = participants_.find(reader_guid.guidPrefix);
+        if (reader_part != participants_.end() && reader_part->second.is_mvbs()) {
+            return itr->second.take_locator();
+        }
+#if !defined(ANDROID) && !defined(_WIN32)
+        // DServer supports dsf authentication
+        if (reader_guid.is_on_same_host_as(reader_guid.get_host_id(), change_guid, change_guid.get_host_id()) &&
+            !itr->second.is_authenticated_writers(reader_guid.guidPrefix) && itr->second.get_queue_id() != 0) {
+            const_cast<DiscoveryEndpointInfo&>(itr->second).insert_authenticated_writers(reader_guid.guidPrefix);
+            dsf_add_peer_id(itr->second.get_queue_id(), reader_guid.get_process_id(), itr->second.topic());
+        }
+#endif
+
+        return true;
     }
     // not relevant
     return false;
@@ -334,7 +363,7 @@ bool DiscoveryDataBase::update(CacheChange_t* change, const DiscoveryParticipant
 }
 
 bool DiscoveryDataBase::update(CacheChange_t* change, std::string topic_name, const vbsutil::xmlparser::ReaderQos& qos,
-                               const std::string& type_name) {
+                               const std::string& type_name, bool take_locator, uint32_t queue_id) {
     // in case the ddb is persistent, we store every cache in queue in a file
     if (is_persistent_ && guid_from_change(change).guidPrefix != server_guid_prefix_) {
         // Does not allow to the server to erase the ddb before this message has been process
@@ -358,12 +387,12 @@ bool DiscoveryDataBase::update(CacheChange_t* change, std::string topic_name, co
 
     logDebug(DISCOVERY_DATABASE, "Adding DATA(r|Ur) to the queue: " << change->instanceHandle);
     //  add the DATA(w|Uw|r|Ur) to the EDP queue to process
-    edp_data_queue_.Push(ddb::DiscoveryEDPDataQueueInfo(change, topic_name, qos, type_name));
+    edp_data_queue_.Push(ddb::DiscoveryEDPDataQueueInfo(change, topic_name, qos, type_name, take_locator, queue_id));
     return true;
 }
 
 bool DiscoveryDataBase::update(CacheChange_t* change, std::string topic_name, const vbsutil::xmlparser::WriterQos& qos,
-                               const std::string& type_name) {
+                               const std::string& type_name, bool take_locator) {
     // in case the ddb is persistent, we store every cache in queue in a file
     if (is_persistent_ && guid_from_change(change).guidPrefix != server_guid_prefix_) {
         // Does not allow to the server to erase the ddb before this message has been process
@@ -387,7 +416,7 @@ bool DiscoveryDataBase::update(CacheChange_t* change, std::string topic_name, co
 
     logDebug(DISCOVERY_DATABASE, "Adding DATA(w|Uw) to the queue: " << change->instanceHandle);
     //  add the DATA(w|Uw|r|Ur) to the EDP queue to process
-    edp_data_queue_.Push(ddb::DiscoveryEDPDataQueueInfo(change, topic_name, qos, type_name));
+    edp_data_queue_.Push(ddb::DiscoveryEDPDataQueueInfo(change, topic_name, qos, type_name, take_locator));
     return true;
 }
 const std::vector<CacheChange_t*> DiscoveryDataBase::changes_to_dispose() {
@@ -492,20 +521,6 @@ void DiscoveryDataBase::process_pdp_data_queue() {
 
         // If the change is a DATA(p)
         if (data_queue_info.change()->kind == ALIVE) {
-            // Determine which board the simple is received from based on the hostid. If it is another board, set it to non-local.
-            // If the board does not have a DServer, this DServer sets it to local and operates directly.
-            if (data_queue_info.participant_change_data().is_simple() &&
-                participants_[server_guid_prefix_].is_compatible() &&
-                !data_queue_info.participant_change_data().is_local()) {
-                bool is_server_exist = false;
-                DiscoveryParticipantInfo p_server;
-                bool have_server = get_server_info(guid_from_change(data_queue_info.change()).guidPrefix, p_server);
-                if (have_server && p_server.is_compatible()) {
-                    is_server_exist = true;
-                }
-                data_queue_info.set_participant_local(!is_server_exist);
-            }
-
             // Update participants map
             elogInfo(DISCOVERY_DATABASE, "DATA(p) of entity "
                                              << data_queue_info.change()->instanceHandle
@@ -544,6 +559,8 @@ bool DiscoveryDataBase::process_edp_data_queue() {
     std::string topic_name;
     std::string type_name;
     EndpointQos qos;
+    bool take_loactor;
+    uint32_t queue_id;
 
     // Process all messages in the queque
     while (!edp_data_queue_.Empty()) {
@@ -553,6 +570,8 @@ bool DiscoveryDataBase::process_edp_data_queue() {
         topic_name = data_queue_info.topic();
         qos = data_queue_info.qos();
         type_name = data_queue_info.type_name();
+        take_loactor = data_queue_info.take_locator();
+        queue_id = data_queue_info.get_queue_id();
         // If the change is a DATA(w|r)
         if (change->kind == ALIVE) {
             logDebug(DISCOVERY_DATABASE, "ALIVE change received from: " << change->instanceHandle);
@@ -560,13 +579,13 @@ bool DiscoveryDataBase::process_edp_data_queue() {
             if (is_writer(change)) {
                 elogInfo(DISCOVERY_DATABASE,
                          "DATA(w) in topic " << topic_name << " received from: " << change->instanceHandle);
-                create_writers_from_change_(change, topic_name, type_name, qos);
+                create_writers_from_change_(change, topic_name, type_name, qos, take_loactor);
             }
             // DATA(r) case
             else if (is_reader(change)) {
                 elogInfo(DISCOVERY_DATABASE,
                          "DATA(r) in topic " << topic_name << " received from: " << change->instanceHandle);
-                create_readers_from_change_(change, topic_name, type_name, qos);
+                create_readers_from_change_(change, topic_name, type_name, qos, take_loactor, queue_id);
             }
         }
         // If the change is a DATA(Uw|Ur)
@@ -741,6 +760,18 @@ void DiscoveryDataBase::create_new_participant_from_change_(CacheChange_t* ch,
             //  our DATA(p) is not acked even when it is our server. Solution: see in PDPServer how the change has
             //  arrived, if because our ping or because their DATA(p). MINOR PROBLEM
             server_acked_by_all(false);
+
+            if (ret.first->second.is_local()) {
+                // Server participant
+                auto p_sit = participants_.find(server_guid_prefix_);
+                if (p_sit == participants_.end()) {
+                    elogError(DISCOVERY_DATABASE, RetCode_t::RETCODE_PRECONDITION_NOT_MET,
+                              "No participant of local server " << server_guid_prefix_);
+                } else {
+                    DiscoveryParticipantInfo& server_participant_info = p_sit->second;
+                    server_participant_info.add_or_update_ack_participant(change_guid.guidPrefix);
+                }
+            }
         }
 
         // If it is local and server we have to create virtual endpoints, except for our own server
@@ -767,12 +798,6 @@ void DiscoveryDataBase::update_participant_from_change_(DiscoveryParticipantInfo
     // Must be local data, or else it is a remote endpoint and should not be changed
     if (change_guid.guidPrefix != server_guid_prefix_ && change_data.is_local() &&
         DiscoveryDataBase::participant_data_has_changed_(participant_info, change_data)) {
-        // Restart fast discovery when the remote guid remains unchanged
-        if (participant_info.start_time() != change_data.start_time()) {
-            logInfo(DISCOVERY_DATABASE, "The remote participant restarts, guid: " << change_guid);
-            update_participant_by_startTime(change_guid);
-        }
-
         // If the participant changes to server local, virtual endpoints must be added
         // If it is local and server the only possibility is it was a remote server and it must be converted to local
         if (!change_data.is_client()) {
@@ -836,7 +861,7 @@ void DiscoveryDataBase::update_participant_from_change_(DiscoveryParticipantInfo
 }
 
 void DiscoveryDataBase::create_writers_from_change_(CacheChange_t* ch, const std::string& topic_name,
-                                                    const std::string& type_name, EndpointQos& qos) {
+                                                    const std::string& type_name, EndpointQos& qos, bool take_locator) {
     const GUID_t& writer_guid = guid_from_change(ch);
     auto writer_it = writers_.find(writer_guid);
 
@@ -856,7 +881,7 @@ void DiscoveryDataBase::create_writers_from_change_(CacheChange_t* ch, const std
                 // updates
                 update_change_and_unmatch_(ch, writer_it->second);
                 writer_it->second.set_qos(qos);
-
+                writer_it->second.take_locator(take_locator);
                 // It needs to be sent in case it has unacked participants
                 if (!writer_it->second.is_acked_by_all()) {
                     new_updates_++;
@@ -881,7 +906,7 @@ void DiscoveryDataBase::create_writers_from_change_(CacheChange_t* ch, const std
     else {
         // Add entry to writers_
         DiscoveryEndpointInfo tmp_writer(ch, topic_name, topic_name == virtual_topic_, topic_name == rpc_topic_,
-                                         server_guid_prefix_, qos, type_name);
+                                         server_guid_prefix_, qos, type_name, take_locator);
 
         std::pair<std::map<GUID_t, DiscoveryEndpointInfo>::iterator, bool> ret =
             writers_.insert(std::make_pair(writer_guid, tmp_writer));
@@ -937,7 +962,8 @@ void DiscoveryDataBase::create_writers_from_change_(CacheChange_t* ch, const std
 }
 
 void DiscoveryDataBase::create_readers_from_change_(CacheChange_t* ch, const std::string& topic_name,
-                                                    const std::string& type_name, EndpointQos& qos) {
+                                                    const std::string& type_name, EndpointQos& qos, bool take_locator,
+                                                    uint32_t queue_id) {
     const GUID_t& reader_guid = guid_from_change(ch);
     auto reader_it = readers_.find(reader_guid);
 
@@ -957,6 +983,8 @@ void DiscoveryDataBase::create_readers_from_change_(CacheChange_t* ch, const std
                 // updates
                 update_change_and_unmatch_(ch, reader_it->second);
                 reader_it->second.set_qos(qos);
+                reader_it->second.take_locator(take_locator);
+                reader_it->second.set_queue_id(queue_id);
                 // It needs to be sent in case it has unacked participants
                 if (!reader_it->second.is_acked_by_all()) {
                     new_updates_++;
@@ -981,7 +1009,7 @@ void DiscoveryDataBase::create_readers_from_change_(CacheChange_t* ch, const std
     else {
         // Add entry to readers_
         DiscoveryEndpointInfo tmp_reader(ch, topic_name, topic_name == virtual_topic_, topic_name == rpc_topic_,
-                                         server_guid_prefix_, qos, type_name);
+                                         server_guid_prefix_, qos, type_name, take_locator, queue_id);
 
         std::pair<std::map<GUID_t, DiscoveryEndpointInfo>::iterator, bool> ret =
             readers_.insert(std::make_pair(reader_guid, tmp_reader));
@@ -1038,6 +1066,7 @@ void DiscoveryDataBase::create_readers_from_change_(CacheChange_t* ch, const std
 
 bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GUID_t& reader_guid) {
     elogInfo(DISCOVERY_DATABASE, "Matching writer " << writer_guid << " with reader " << reader_guid);
+    bool is_matched = false;
 
     // writer entity
     auto wit = writers_.find(writer_guid);
@@ -1086,8 +1115,9 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
 
     if (!reader_info.valid_matching(writer_info, writer_guid, reader_info, reader_guid)) {
         elogError(DISCOVERY_DATABASE, RetCode_t::RETCODE_PRECONDITION_NOT_MET,
-                  "INCOMPATIBLE QOS for the reader: " << reader_guid << " and the writer: " << writer_guid);
-        return false;
+                  "INCOMPATIBLE QOS for the reader: " << reader_guid << " and the writer: " << writer_guid
+                                                      << " (topic: " << reader_info.topic() << ")");
+        // return false; //Still forwarding for the convenience of CLIENT and MONITOR(SUPERCLIENT) sides to view
     }
 
     if (agent_ep_match_notify && (writer_info.get_qos().m_agent_flag > 0 || reader_info.get_qos().m_agent_flag > 0)) {
@@ -1096,21 +1126,56 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
     }
 
     if (p_wit->second.is_simple() && p_rit->second.is_simple()) {
-        logDebug(DISCOVERY_DATABASE, "Simple Entities don't need match each other. The reader: "
+        elogInfo(DISCOVERY_DATABASE, "Simple Entities don't need match each other. The reader: "
                                          << reader_guid << " (Entity is simple) "
-                                         << " and the writer: " << writer_guid << " (Entity is simple)");
+                                         << " and the writer: " << writer_guid << " (Entity is simple)"
+                                         << " (topic: " << reader_info.topic() << ")");
         return false;
     }
 
     if (p_rit->second.is_client() && p_wit->second.is_client() &&
         p_rit->second.domain_id() != p_wit->second.domain_id()) {
-        logDebug(DISCOVERY_DATABASE, "Domain is different for the reader: "
-                                         << reader_guid << " (domain-id is " << p_rit->second.domain_id() << ")"
-                                         << " and the writer: " << writer_guid << " (domain-id is "
-                                         << p_wit->second.domain_id() << ")");
-        return false;
+        if (!p_wit->second.is_simple() && !p_rit->second.is_simple()) {
+            elogError(DISCOVERY_DATABASE, RetCode_t::RETCODE_PRECONDITION_NOT_MET,
+                      "Domain is different for the reader: "
+                          << reader_guid << " (domain-id is " << p_rit->second.domain_id() << ")"
+                          << " and the writer: " << writer_guid << " (domain-id is " << p_wit->second.domain_id() << ")"
+                          << " (topic: " << reader_info.topic() << ")");
+            return false;
+        } else {
+            elogInfo(DISCOVERY_DATABASE, "Domain may be unknown for the reader: "
+                                             << reader_guid << " (domain-id is " << p_rit->second.domain_id() << ")"
+                                             << " and the writer: " << writer_guid << " (domain-id is "
+                                             << p_wit->second.domain_id() << ")"
+                                             << " (topic: " << reader_info.topic() << ")");
+        }
     }
+
     DiscoveryParticipantInfo& reader_participant_info = p_rit->second;
+
+    if (writer_participant_info.is_mvbs()) {
+        GuidPrefix_t old_guid =
+            is_relevant_participant_repeat(writer_participant_info, reader_participant_info.participant_name());
+        if (old_guid != c_GuidPrefix_Unknown) {
+            elogError(DISCOVERY_DATABASE, RetCode_t::RETCODE_PRECONDITION_NOT_MET,
+                      "Client participant is repeated, Participant name: "
+                          << reader_participant_info.participant_name() << " , new Client: " << reader_guid.guidPrefix
+                          << " , old Client: " << old_guid << " , Mvbs: " << writer_guid.guidPrefix
+                          << " , Topic: " << writer_info.topic());
+        }
+    }
+
+    if (reader_participant_info.is_mvbs()) {
+        GuidPrefix_t old_guid =
+            is_relevant_participant_repeat(reader_participant_info, writer_participant_info.participant_name());
+        if (old_guid != c_GuidPrefix_Unknown) {
+            elogError(DISCOVERY_DATABASE, RetCode_t::RETCODE_PRECONDITION_NOT_MET,
+                      "Client participant is repeated, Participant name: "
+                          << writer_participant_info.participant_name() << " , new Client: " << writer_guid.guidPrefix
+                          << " , old Client: " << old_guid << " , Mvbs: " << reader_guid.guidPrefix
+                          << " , Topic: " << reader_info.topic());
+        }
+    }
 
     // virtual              - needs info and give none
     // local                - needs info and give info
@@ -1127,6 +1192,7 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
             ((reader_participant_info.is_local() &&
               (!reader_participant_info.is_simple() || !writer_participant_info.is_compatible())) ||
              writer_participant_info.is_superclient())) {
+            is_matched = true;
             // Only if they do not have the info yet
             if (!reader_participant_info.is_relevant_participant(writer_guid.guidPrefix)) {
                 reader_participant_info.add_or_update_ack_participant(writer_guid.guidPrefix);
@@ -1143,6 +1209,7 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
             // Writer gives info to reader
             // Only if they do not have the info yet
             if (!writer_participant_info.is_simple() || !reader_participant_info.is_compatible()) {
+                is_matched = true;
                 if (!writer_participant_info.is_relevant_participant(reader_guid.guidPrefix)) {
                     writer_participant_info.add_or_update_ack_participant(reader_guid.guidPrefix);
                 }
@@ -1155,6 +1222,7 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
             // Reader local
             // Both exchange info
             // Only if they do not have the info yet
+            is_matched = true;
             if (!writer_participant_info.is_relevant_participant(reader_guid.guidPrefix)) {
                 writer_participant_info.add_or_update_ack_participant(reader_guid.guidPrefix);
             }
@@ -1174,12 +1242,15 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
             // Reader external
             // Reader gives info to writer
             // Only if they do not have the info yet
-            if (!reader_participant_info.is_relevant_participant(writer_guid.guidPrefix)) {
-                reader_participant_info.add_or_update_ack_participant(writer_guid.guidPrefix);
-            }
+            if (!writer_participant_info.is_simple()) {
+                is_matched = true;
+                if (!reader_participant_info.is_relevant_participant(writer_guid.guidPrefix)) {
+                    reader_participant_info.add_or_update_ack_participant(writer_guid.guidPrefix);
+                }
 
-            if (!reader_info.is_relevant_participant(writer_guid.guidPrefix)) {
-                reader_info.add_or_update_ack_participant(writer_guid.guidPrefix);
+                if (!reader_info.is_relevant_participant(writer_guid.guidPrefix)) {
+                    reader_info.add_or_update_ack_participant(writer_guid.guidPrefix);
+                }
             }
         }
     } else {
@@ -1187,8 +1258,9 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
 
         // If reader is external OR virtual, do not exchange info. Servers do not redirect Data(p) of remote clients.
         // Otherwise, reader needs all the info from this endpoint
-        if (reader_participant_info.is_local() &&
+        if (reader_participant_info.is_local() && !reader_participant_info.is_simple() &&
             (!reader_info.is_virtual() || reader_participant_info.is_superclient())) {
+            is_matched = true;
             // Only if they do not have the info yet
             if (!writer_participant_info.is_relevant_participant(reader_guid.guidPrefix)) {
                 writer_participant_info.add_or_update_ack_participant(reader_guid.guidPrefix);
@@ -1198,6 +1270,11 @@ bool DiscoveryDataBase::match_writer_reader_(const GUID_t& writer_guid, const GU
                 writer_info.add_or_update_ack_participant(reader_guid.guidPrefix);
             }
         }
+    }
+
+    if (is_matched) {
+        logInfo(DISCOVERY_DATABASE, "Match writer " << writer_guid << " with reader " << reader_guid
+                                                    << " success (topic: " << reader_info.topic() << ")");
     }
 
     return true;
@@ -1321,81 +1398,6 @@ void DiscoveryDataBase::delete_entities_of_participant(const GUID_t& participant
     }
 }
 
-void DiscoveryDataBase::update_participant_by_startTime(const GUID_t& participant_guid) {
-    std::map<GuidPrefix_t, DiscoveryParticipantInfo>::iterator pit_own = participants_.find(server_guid_prefix_);
-    if (pit_own == participants_.end()) {
-        elogError(DISCOVERY_DATABASE, RetCode_t::RETCODE_PRECONDITION_NOT_MET, "own participant not found");
-        return;
-    }
-    // Send own PDP to the restarted remote participant
-    pit_own->second.add_or_update_ack_participant(participant_guid.guidPrefix);
-    add_own_pdp_to_send_();
-
-    std::map<GuidPrefix_t, DiscoveryParticipantInfo>::iterator pit = participants_.find(participant_guid.guidPrefix);
-    if (pit != participants_.end()) {
-        // Query all writers under the participant, and find the readers relevant to the writer,
-        // reset the relevance, and retransmit the discovery message
-        for (auto writer_guid : pit->second.writers()) {
-            auto wit = writers_.find(writer_guid);
-            if (wit != writers_.end()) {
-                auto ret = readers_by_topic_.find(wit->second.topic());
-                bool need_set_dirty = false;
-                if (ret != readers_by_topic_.end()) {
-                    std::vector<GUID_t> relevant_reader = ret->second;
-                    for (auto reader : relevant_reader) {
-                        std::map<GUID_t, DiscoveryEndpointInfo>::iterator reader_relevant = readers_.find(reader);
-                        if (reader_relevant != readers_.end() &&
-                            reader_relevant->second.is_relevant_participant(writer_guid.guidPrefix) &&
-                            !reader_relevant->second.is_virtual()) {
-                            need_set_dirty = true;
-                            auto pit_relevant = participants_.find(reader.guidPrefix);
-                            if (pit_relevant == participants_.end()) {
-                                continue;
-                            }
-                            pit_relevant->second.add_or_update_ack_participant(participant_guid.guidPrefix, false);
-                            reader_relevant->second.add_or_update_ack_participant(writer_guid.guidPrefix, false);
-                        }
-                    }
-                }
-                if (need_set_dirty) {
-                    set_dirty_topic_(wit->second.topic());
-                }
-            }
-        }
-        // Query all readers under the participant, and find the writers relevant to the reader,
-        // reset the relevance, and retransmit the discovery message
-        for (auto reader_guid : pit->second.readers()) {
-            auto rit = readers_.find(reader_guid);
-            if (rit != readers_.end()) {
-                auto ret = writers_by_topic_.find(rit->second.topic());
-                bool need_set_dirty = false;
-                if (ret != writers_by_topic_.end()) {
-                    std::vector<GUID_t> relevant_writer = ret->second;
-                    for (auto writer : relevant_writer) {
-                        std::map<GUID_t, DiscoveryEndpointInfo>::iterator writer_relevant = writers_.find(writer);
-                        if (writer_relevant != writers_.end() &&
-                            writer_relevant->second.is_relevant_participant(reader_guid.guidPrefix) &&
-                            !writer_relevant->second.is_virtual()) {
-                            need_set_dirty = true;
-                            auto pit_relevant = participants_.find(writer.guidPrefix);
-                            if (pit_relevant == participants_.end()) {
-                                continue;
-                            }
-                            pit_relevant->second.add_or_update_ack_participant(participant_guid.guidPrefix, false);
-                            writer_relevant->second.add_or_update_ack_participant(reader_guid.guidPrefix, false);
-                        }
-                    }
-                }
-                if (need_set_dirty) {
-                    set_dirty_topic_(rit->second.topic());
-                }
-            }
-        }
-    } else {
-        logWarning(DISCOVERY_DATABASE, "The paticipant was first discovered ! Guid: " << participant_guid);
-    }
-}
-
 void DiscoveryDataBase::process_dispose_writer_(CacheChange_t* ch) {
     const GUID_t& writer_guid = guid_from_change(ch);
 
@@ -1516,7 +1518,7 @@ bool DiscoveryDataBase::process_dirty_topics() {
                         // Add DATA(p) of the client with the writer to `pdp_to_send_` (if it's not there).
                         if (add_pdp_to_send_(parts_reader_it->second.change())) {
                             std::ostringstream oss;
-                            oss << writer.guidPrefix;
+                            oss << writer.guidPrefix << " " << parts_reader_it->second.change()->instanceHandle;
                             elogInfoKeyT(
                                 DISCOVERY_DATABASE, oss.str(),
                                 "Adding readers' DATA(p) to send: " << parts_reader_it->second.change()->instanceHandle
@@ -1525,7 +1527,7 @@ bool DiscoveryDataBase::process_dirty_topics() {
                         if (parts_writer_it != participants_.end() && parts_writer_it->second.is_simple() &&
                             !parts_reader_it->second.is_simple()) {
                             std::ostringstream oss;
-                            oss << writer.guidPrefix;
+                            oss << writer.guidPrefix << " " << parts_reader_it->second.change()->instanceHandle;
                             elogInfoKeyT(DISCOVERY_DATABASE, oss.str(),
                                          "Adding readers' DATA(p) to send for simple: "
                                              << parts_reader_it->second.change()->instanceHandle << " TO "
@@ -1558,7 +1560,7 @@ bool DiscoveryDataBase::process_dirty_topics() {
                         // Add DATA(p) of the client with the reader to `pdp_to_send_` (if it's not there).
                         if (add_pdp_to_send_(parts_writer_it->second.change())) {
                             std::ostringstream oss;
-                            oss << reader.guidPrefix;
+                            oss << reader.guidPrefix << " " << parts_writer_it->second.change()->instanceHandle;
                             elogInfoKeyT(
                                 DISCOVERY_DATABASE, oss.str(),
                                 "Adding writers' DATA(p) to send: " << parts_writer_it->second.change()->instanceHandle
@@ -1567,7 +1569,7 @@ bool DiscoveryDataBase::process_dirty_topics() {
                         if (parts_reader_it != participants_.end() && parts_reader_it->second.is_simple() &&
                             !parts_writer_it->second.is_simple()) {
                             std::ostringstream oss;
-                            oss << reader.guidPrefix;
+                            oss << reader.guidPrefix << " " << parts_writer_it->second.change()->instanceHandle;
                             elogInfoKeyT(DISCOVERY_DATABASE, oss.str(),
                                          "Adding writers' DATA(p) to send for simple: "
                                              << parts_writer_it->second.change()->instanceHandle << " TO "
@@ -1680,7 +1682,7 @@ CacheChange_t* DiscoveryDataBase::cache_change_own_participant() {
     return nullptr;
 }
 
-const std::vector<GuidPrefix_t> DiscoveryDataBase::direct_clients_and_servers() {
+const std::vector<GuidPrefix_t> DiscoveryDataBase::direct_clients_and_servers(bool is_announce) {
     std::lock_guard<std::recursive_mutex> guard(mutex_);
 
     std::vector<GuidPrefix_t> direct_clients_and_servers;
@@ -1689,7 +1691,8 @@ const std::vector<GuidPrefix_t> DiscoveryDataBase::direct_clients_and_servers() 
         // Only add participants other than the server
         if (server_guid_prefix_ != participant.first) {
             // Only add direct clients or server that are alive, not relayed ones.
-            if (participant.second.is_local() && participant.second.change()->kind == ALIVE) {
+            if (participant.second.is_local() && participant.second.change()->kind == ALIVE &&
+                (!is_announce || !participant.second.is_simple())) {
                 direct_clients_and_servers.push_back(participant.first);
             }
         }
@@ -1825,6 +1828,7 @@ void DiscoveryDataBase::unmatch_writer_(const GUID_t& guid) {
                     elogWarning(DISCOVERY_DATABASE, "Unexisting reader " << reader << " in topic: " << topic);
                 } else {
                     rit->second.remove_participant(guid.guidPrefix);
+                    rit->second.remove_authenticated_writers(guid.guidPrefix);
                 }
             }
         }
@@ -1947,6 +1951,18 @@ void DiscoveryDataBase::remove_writer_from_topic_(const GUID_t& writer_guid, con
             // This only affects a virtual endpoint, that will be added in this topic, but nothing will be matched
             // This also helps because topics are symetrical, and removing one implies check the other's emptyness
             // first.
+            auto rits_ = readers_by_topic_.find(topic_name);
+            if (rits_ != readers_by_topic_.end()) {
+                for (auto reader : rits_->second) {
+                    auto rit = readers_.find(reader);
+                    if (rit == readers_.end()) {
+                        elogWarning(DISCOVERY_DATABASE, "Unexisting reader " << reader << " in topic: " << topic_name);
+                    } else if (rit->second.is_relevant_participant(writer_guid.guidPrefix)) {
+                        logInfo(DISCOVERY_DATABASE, "Unmatch writer " << writer_guid << " with reader " << reader
+                                                                      << " (topic: " << topic_name << ")");
+                    }
+                }
+            }
         }
     }
 }
@@ -1977,6 +1993,18 @@ void DiscoveryDataBase::remove_reader_from_topic_(const GUID_t& reader_guid, con
             }
             // The topic wont be deleted to avoid creating and matching again all the virtual endpoints
             // this only affects a virtual endpoint, that will be added in this topic, but nothing will be matched
+            auto wits_ = writers_by_topic_.find(topic_name);
+            if (wits_ != writers_by_topic_.end()) {
+                for (auto writer : wits_->second) {
+                    auto wit = writers_.find(writer);
+                    if (wit == writers_.end()) {
+                        elogWarning(DISCOVERY_DATABASE, "Unexisting writer " << writer << " in topic: " << topic_name);
+                    } else if (wit->second.is_relevant_participant(reader_guid.guidPrefix)) {
+                        logInfo(DISCOVERY_DATABASE, "Unmatch reader " << reader_guid << " with writer " << writer
+                                                                      << " (topic: " << topic_name << ")");
+                    }
+                }
+            }
         }
     }
 }
@@ -2226,23 +2254,28 @@ void DiscoveryDataBase::add_simple_pdp_to_need_announce(GuidPrefix_t src_paticip
 
     SimpleSendData send_data(src_paticipant, dst_paticipant, now + announce_time, announce_time);
     auto it = std::find(need_send_to_simple_.begin(), need_send_to_simple_.end(), send_data);
+    evbs::ertps::rtps::Time_t initial_announcements_interval;
+    initial_announcements_interval.nanosec(50000000U);
     if (it != need_send_to_simple_.end()) {
+        SimpleSendData send_data_tmp = *it;
+        need_send_to_simple_.erase(it);
+        // If the client restarts and the duration becomes shorter, go to the if branch
+        // Simple restart requires resending PDP packets multiple times, follow the else branch
         if (it->get_next_time() > now + announce_time) {
-            SimpleSendData send_data_tmp = *it;
-            need_send_to_simple_.erase(it);
-
             send_data_tmp.set_next_time(now + announce_time);
-
-            insert_need_send_to_simple(send_data_tmp);
             logDebug(DISCOVERY_DATABASE, "Item was in queue, need update send data (src="
                                              << src_paticipant << " dst=" << dst_paticipant
                                              << " announce=" << announce_time.seconds() << "s)");
         } else {
+            send_data_tmp.set_next_time(now + initial_announcements_interval);
+            send_data_tmp.reset_count();
             logDebug(DISCOVERY_DATABASE, "Item was in queue, don't need update send data (src="
                                              << src_paticipant << " dst=" << dst_paticipant
                                              << " announce=" << announce_time.seconds() << "s)");
         }
+        insert_need_send_to_simple(send_data_tmp);
     } else {
+        send_data.set_next_time(now + initial_announcements_interval);
         insert_need_send_to_simple(send_data);
         logDebug(DISCOVERY_DATABASE, "Item was not in queue, added send data (src="
                                          << src_paticipant << " dst=" << dst_paticipant
@@ -2253,6 +2286,7 @@ void DiscoveryDataBase::add_simple_pdp_to_need_announce(GuidPrefix_t src_paticip
     if (!need_send_to_simple_.empty()) {
         auto firstElement = *(need_send_to_simple_.begin());
         set_next_simple_announcement_interval(firstElement.get_next_time() - now);
+        announce_pdp_to_simple_->cancel_timer();
         announce_pdp_to_simple_->restart_timer();
     }
 }
@@ -2289,7 +2323,14 @@ void DiscoveryDataBase::add_simple_pdp_to_send_() {
 
             need_send_to_simple_.erase(it);
 
-            topElement.set_next_time(now + topElement.get_announce());
+            if (topElement.is_initial_mode()) {
+                topElement.increase_count();
+                evbs::ertps::rtps::Time_t initial_announcements_interval;
+                initial_announcements_interval.nanosec(50000000U);
+                topElement.set_next_time(now + initial_announcements_interval);
+            } else {
+                topElement.set_next_time(now + topElement.get_announce());
+            }
             insert_need_send_to_simple(topElement);
         } else if (need_send_to_simple_.size()) {
             evbs::ertps::rtps::Time_t interval(topElement.get_next_time() - now);
@@ -2457,9 +2498,9 @@ bool DiscoveryDataBase::from_json(nlohmann::json& j, std::map<InstanceHandle_t, 
             // Populate DiscoveryParticipantChangeData
             DiscoveryParticipantChangeData dpcd(
                 rll, it.value()["is_client"].get<bool>(), it.value()["is_local"].get<bool>(),
-                it.value()["is_simple"].get<bool>(), it.value()["is_compatible"].get<bool>(),
-                it.value()["domain_id"].get<uint>(), it.value()["participant_name"].get<std::string>(), time, announce,
-                transport_type);
+                it.value()["is_simple"].get<bool>(), it.value()["is_mvbs"].get<bool>(),
+                it.value()["is_compatible"].get<bool>(), it.value()["domain_id"].get<uint>(),
+                it.value()["participant_name"].get<std::string>(), time, announce, transport_type);
 
             // Populate DiscoveryParticipantInfo
             DiscoveryParticipantInfo dpi(change, server_guid_prefix_, std::move(dpcd));
@@ -2496,6 +2537,7 @@ bool DiscoveryDataBase::from_json(nlohmann::json& j, std::map<InstanceHandle_t, 
             // Populate topic
             std::string topic = it.value()["topic"].get<std::string>();
             std::string type_name = it.value()["type"].get<std::string>();
+            bool take_locator = it.value()["take_locator"].get<bool>();
 
             // get qos
             CDRMessage_t tempMsg(change->serializedPayload);
@@ -2506,7 +2548,7 @@ bool DiscoveryDataBase::from_json(nlohmann::json& j, std::map<InstanceHandle_t, 
 
             // Populate DiscoveryEndpointInfo
             DiscoveryEndpointInfo dei(change, topic, topic == virtual_topic_, topic == rpc_topic_, server_guid_prefix_,
-                                      qos, type_name);
+                                      qos, type_name, take_locator);
 
             // Add acks
             for (auto it_ack = it.value()["ack_status"].begin(); it_ack != it.value()["ack_status"].end(); ++it_ack) {
@@ -2559,6 +2601,8 @@ bool DiscoveryDataBase::from_json(nlohmann::json& j, std::map<InstanceHandle_t, 
             // Populate topic
             std::string topic = it.value()["topic"].get<std::string>();
             std::string type_name = it.value()["type"].get<std::string>();
+            bool take_locator = it.value()["take_locator"].get<bool>();
+            uint32_t queue_id = it.value()["queue_id"].get<uint32_t>();
 
             // get qos
             CDRMessage_t tempMsg(change->serializedPayload);
@@ -2569,7 +2613,7 @@ bool DiscoveryDataBase::from_json(nlohmann::json& j, std::map<InstanceHandle_t, 
 
             // Populate DiscoveryEndpointInfo
             DiscoveryEndpointInfo dei(change, topic, topic == virtual_topic_, topic == rpc_topic_, server_guid_prefix_,
-                                      qos, type_name);
+                                      qos, type_name, take_locator, queue_id);
 
             // Add acks
             for (auto it_ack = it.value()["ack_status"].begin(); it_ack != it.value()["ack_status"].end(); ++it_ack) {
@@ -2655,21 +2699,6 @@ bool DiscoveryDataBase::get_participant_info(const GuidPrefix_t& prefix, Discove
     if (it != participants_.end()) {
         part_info = it->second;
         return true;
-    }
-    return false;
-}
-
-// Get the server's participant info by guid_prefix
-bool DiscoveryDataBase::get_server_info(const GuidPrefix_t& prefix, DiscoveryParticipantInfo& part_info) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
-    for (auto& server : servers_) {
-        if (memcmp(server.value, prefix.value, 4U) == 0) {
-            auto pit = participants_.find(server);
-            if (pit != participants_.end()) {
-                part_info = pit->second;
-                return true;
-            }
-        }
     }
     return false;
 }
@@ -2783,6 +2812,34 @@ bool DiscoveryDataBase::get_participant_of_name(const std::string& participant_n
     return false;
 }
 
+GuidPrefix_t DiscoveryDataBase::is_relevant_participant_repeat(const DiscoveryParticipantInfo& participant_info,
+                                                               const std::string& participant_name) {
+    std::vector<GuidPrefix_t> relevant_participants = participant_info.relevant_participants();
+    for (auto patarticipant : relevant_participants) {
+        auto pit_relevant = participants_.find(patarticipant);
+        if (pit_relevant != participants_.end() && pit_relevant->second.participant_name() == participant_name) {
+            return patarticipant;
+        }
+    }
+    return c_GuidPrefix_Unknown;
+}
+#if !defined(ANDROID) && !defined(_WIN32)
+void DiscoveryDataBase::dsf_add_peer_id(uint32_t uuid, uint32_t peer_id, const std::string& topic_name) const {
+    if (uuid <= 0) {
+        logError(DISCOVERY_DATABASE, "The parameter uuid of dsf_add_peer_id should > 0");
+        return;
+    }
+    int ret = shm_buf_add_peer_pid(uuid, peer_id);
+    if (ret == 0) {
+        elogInfo(DISCOVERY_DATABASE, "dsf_add_peer_id succeed."
+                                         << "uuid:" << uuid << ",peer_id:" << peer_id << ",topic_name: " << topic_name);
+    } else {
+        elogWarning(DISCOVERY_DATABASE, "dsf_add_peer_id failed.ret:" << ret << ",uuid:" << uuid << ",peer_id:"
+                                                                      << peer_id << ",topic_name: " << topic_name);
+    }
+    return;
+}
+#endif
 }  // namespace ddb
 }  // namespace rtps
 }  // namespace ertps

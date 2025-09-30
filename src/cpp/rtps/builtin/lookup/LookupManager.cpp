@@ -157,7 +157,9 @@ bool LookupManager::type_request_period() {
 }
 
 void LookupManager::restart_timer() {
-    lookup_timer_->restart_timer();
+    if (lookup_timer_) {
+        lookup_timer_->restart_timer();
+    }
 }
 
 void LookupManager::add_unreply_sample_id(const std::string& type_name, const ertps::rtps::SampleIdentity& sample_id) {
@@ -217,9 +219,11 @@ void LookupManager::remove_unreply_sample_id(const std::string& type_name) {
 bool LookupManager::init_lookup_service(RTPSParticipantImpl* participant) {
     participant_ = participant;
 
-    // 对请求未收到回应的消息，每1秒重新请求一次。
-    lookup_timer_ = new TimedEvent(
-        participant_->getEventResource(), [&]() -> bool { return type_request_period(); }, 1000);
+    // 对请求未收到回应的消息，每2秒重新请求一次。
+    if (get_discovery_protocol() == ertps::rtps::DiscoveryProtocol::SUPER_CLIENT) {
+        lookup_timer_ = new TimedEvent(
+            participant_->getEventResource(), [&]() -> bool { return type_request_period(); }, 2000);
+    }
 
     logDebug(LOOKUP_SERVICE, "Lookup Service initializing, guid " << get_RTPS_participant()->getGuid() << " .");
     bool retVal = create_endpoints();
@@ -239,6 +243,12 @@ bool LookupManager::assign_remote_endpoints(const ParticipantProxyData& pdata) {
     uint32_t auxendp = endp;
 
     std::lock_guard<std::mutex> data_guard(temp_data_lock_);
+
+    // 类型发现、命令行交互不在dserver-dserver间，这里屏蔽后，减少交互报文
+    if (get_discovery_protocol() == ertps::rtps::DiscoveryProtocol::SERVER &&
+        pdata.m_participantName.to_string().find("DS-Server") != std::string::npos) {
+        return true;
+    }
 
     temp_writer_proxy_data_.guid().guidPrefix = pdata.m_guid.guidPrefix;
     temp_writer_proxy_data_.persistence_guid().guidPrefix = pdata.m_guid.guidPrefix;
@@ -373,7 +383,6 @@ bool LookupManager::create_endpoints() {
     watt.endpoint.topicKind = ertps::rtps::NO_KEY;
     watt.endpoint.reliabilityKind = ertps::rtps::RELIABLE;
     watt.endpoint.durabilityKind = ertps::rtps::VOLATILE;
-    watt.mode = ertps::rtps::ASYNCHRONOUS_WRITER;
 
     // Built-in request writer
     if (use_client()) {
@@ -584,7 +593,6 @@ StatisticWrtierReaderInfos LookupManager::lookup_writer_reader_infos(const ertps
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                wr_infos_.erase(request->header.requestId);
                 request_type_.delete_data(request);
                 std::vector<StatisticWrtierReaderInfos> mulitInfos = response.get();
                 StatisticWrtierReaderInfos infos;
@@ -626,7 +634,6 @@ StatisticMatchGuids LookupManager::lookup_remote_guids(const ertps::rtps::GUID_t
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                guid_promises_.erase(request->header.requestId);
                 request_type_.delete_data(request);
                 return response.get();
             } else {
@@ -661,7 +668,6 @@ StatisticProxyInfos LookupManager::lookup_writer_reader_proxy_infos(const ertps:
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                proxy_info_promises_.erase(request->header.requestId);
                 request_type_.delete_data(request);
                 return response.get();
             } else {
@@ -697,7 +703,6 @@ ReturnCode_t LookupManager::lookup_statistic_send_info(const ertps::rtps::GUID_t
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                send_promises_.erase(request->header.requestId);
                 *info = response.get();
                 request_type_.delete_data(request);
                 return ReturnCode_t::RETCODE_OK;
@@ -734,7 +739,6 @@ ReturnCode_t LookupManager::lookup_statistic_recv_info(const ertps::rtps::GUID_t
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                recv_promises_.erase(request->header.requestId);
                 request_type_.delete_data(request);
                 *info = response.get();
                 return ReturnCode_t::RETCODE_OK;
@@ -771,7 +775,6 @@ ReturnCode_t LookupManager::lookup_statistic_writer_reader_qos(const ertps::rtps
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                writer_qos_promises_.erase(request->header.requestId);
                 request_type_.delete_data(request);
                 *info = response.get();
                 return ReturnCode_t::RETCODE_OK;
@@ -808,7 +811,6 @@ Log::GuidMessageBriefsMap LookupManager::lookup_statistic_message_brief(const st
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                msg_brief_promises_.erase(request->header.requestId);
                 request_type_.delete_data(request);
                 return response.get();
             } else {
@@ -823,6 +825,40 @@ Log::GuidMessageBriefsMap LookupManager::lookup_statistic_message_brief(const st
         elogError(LOOKUP_SERVICE, RetCode_t::RETCODE_NOT_ENABLED, "Lookup client not opened.");
     }
     return Log::GuidMessageBriefsMap();
+}
+
+std::string LookupManager::lookup_statistic_dserver_info(const std::string& host_name, const std::string& params,
+                                                         uint32_t timeout) {
+    if (use_client()) {
+        Lookup_remoteConfig_Req in;
+        in.host_name = host_name;
+        in.param_name = params;
+        Lookup_Request* request = static_cast<Lookup_Request*>(request_type_.create_data());
+        request->data.remoteConfig(in, Statistic_getDServerInfo_Hash);
+        if (send_request(*request)) {
+            std::future<std::string> response;
+            {
+                std::lock_guard<std::mutex> lock(promise_lock_);
+                auto& promise = dserver_info_promises_[request->header.requestId];
+                response = promise.get_future();
+            }
+            auto status = response.wait_for(std::chrono::milliseconds(timeout));
+            std::lock_guard<std::mutex> lock(promise_lock_);
+            if (status == std::future_status::ready) {
+                request_type_.delete_data(request);
+                return response.get();
+            } else {
+                elogError(
+                    LOOKUP_SERVICE, RetCode_t::RETCODE_ERROR,
+                    "Get DS info fail. host name " << host_name << " params " << params << " timeout(ms):" << timeout);
+            }
+            dserver_info_promises_.erase(request->header.requestId);
+        }
+        request_type_.delete_data(request);
+    } else {
+        elogError(LOOKUP_SERVICE, RetCode_t::RETCODE_NOT_ENABLED, "Lookup client not opened.");
+    }
+    return "";
 }
 
 ReturnCode_t LookupManager::remoteConfig(const std::string& host_name, uint32_t pid, const std::string& params,
@@ -844,7 +880,6 @@ ReturnCode_t LookupManager::remoteConfig(const std::string& host_name, uint32_t 
             auto status = response.wait_for(std::chrono::milliseconds(timeout));
             std::lock_guard<std::mutex> lock(promise_lock_);
             if (status == std::future_status::ready) {
-                remote_config_promises_.erase(request->header.requestId);
                 request_type_.delete_data(request);
                 return response.get();
             } else {
@@ -1007,6 +1042,7 @@ bool LookupManager::send_request(Lookup_Request& req) {
             change->serializedPayload.pos += payload.pos;
             change->readerGUID = req.header.dest_guid;
             payload.data = nullptr;
+            builtin_request_writer_history_->set_fragments(change);
             return add_change_with_check_full(builtin_request_writer_history_, change);
         }
         payload.data = nullptr;
@@ -1041,6 +1077,7 @@ bool LookupManager::send_reply(Lookup_Reply& rep) {
             change->serializedPayload.pos += payload.pos;
             change->readerGUID = rep.header.requestId.writer_guid();
             payload.data = nullptr;
+            builtin_reply_writer_history_->set_fragments(change);
             return add_change_with_check_full(builtin_reply_writer_history_, change);
         }
         payload.data = nullptr;

@@ -1107,7 +1107,7 @@ class FlowControllerImpl : public FlowController {
                     current_writer->deliver_sample_nts(change_to_process, async_mode.group, locator_selector,
                                                        std::chrono::steady_clock::now() + std::chrono::hours(24));
 
-                if (ertps::rtps::DeliveryRetCode::DELIVERED != ret_delivery) {
+                if (ertps::rtps::DeliveryRetCode::EXCEEDED_LIMIT == ret_delivery) {
                     // If delivery fails, put the change again in the queue.
                     change_to_process->writer_info.is_linked.store(true);
                     previous->writer_info.next = change_to_process;

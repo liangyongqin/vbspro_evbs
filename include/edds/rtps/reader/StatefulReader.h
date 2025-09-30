@@ -261,6 +261,8 @@ class StatefulReader : public RTPSReader {
 
     edds::dds::builtin::StatisticProxyInfos get_proxy_infos() override;
 
+    void FilterWriterLocators(WriterProxyData& wdata, WriterProxy* writer);
+
  private:
     void init(RTPSParticipantImpl* pimpl, const ReaderAttributes& att);
 

@@ -20,7 +20,7 @@
 #include <memory>
 
 #include <history/WriterHistory.h>
-
+#include <history/WriterListener.h>
 #include <history/ITopicPayloadPool.h>
 #include <history/PoolConfig.h>
 
@@ -51,6 +51,8 @@ struct BuiltinWriter {
     std::unique_ptr<vbs::common::WriterHistory> history_;
     //! Builtin RTPS writer
     TWriter* writer_ = nullptr;
+    //! Listener for the builtin RTPS writer
+    std::unique_ptr<vbs::common::WriterListener> listener_;
 };
 
 }  // namespace rtps

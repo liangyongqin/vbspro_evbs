@@ -77,6 +77,8 @@ class DiscoveryParticipantInfo : public DiscoverySharedInfo {
 
     bool is_simple() const { return participant_change_data_.is_simple(); }
 
+    bool is_mvbs() const { return participant_change_data_.is_mvbs(); }
+
     bool is_compatible() const { return participant_change_data_.is_compatible(); }
 
     uint16_t domain_id() const { return participant_change_data_.domain_id(); }
@@ -116,6 +118,7 @@ inline std::ostream& operator<<(std::ostream& output, const DiscoveryParticipant
     output << "is_superclient: " << (part_info.is_superclient() ? "True" : "False") << "\n";
     output << "is_local: " << (part_info.is_local() ? "True" : "False") << "\n";
     output << "is_simple: " << (part_info.is_simple() ? "True" : "False") << "\n";
+    output << "is_mvbs: " << (part_info.is_mvbs() ? "True" : "False") << "\n";
     output << "is_compatible: " << (part_info.is_compatible() ? "True" : "False") << "\n";
     output << "domain_id: " << part_info.domain_id() << "\n";
     output << "participant_name: " << part_info.participant_name() << "\n";

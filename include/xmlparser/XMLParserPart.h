@@ -27,6 +27,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <atomic>
 
 #include <xmlparser/attributes/XMLRTPSParticipantAttributes.h>
 #include <xmlparser/attributes/XMLTopicAttributes.h>
@@ -175,6 +176,12 @@ class XMLParserpart {
 
     static XMLP_ret getXMLSnippetSubscriberAttributes(tinyxml2::XMLElement* elem, SubscriberAttributes& subscriber,
                                                       const std::string& profile_name, std::vector<bool>& set_flags);
+
+#if HAVE_SECURITY
+    static std::atomic<bool> enable_security_;
+
+    static std::atomic<bool> enforce_security_;
+#endif
 
  public:
     static std::vector<std::string> parsed_profiles_;
@@ -409,6 +416,16 @@ class XMLParserpart {
     RTPS_DllAPI static XMLP_ret parseXML(tinyxml2::XMLDocument& xmlDoc, vbsutil::xmlparser::up_base_node_t& root);
 
     RTPS_DllAPI static XMLP_ret parseLogConfig(tinyxml2::XMLElement* p_root);
+
+#if HAVE_SECURITY
+    RTPS_DllAPI static void set_security(bool enable);
+
+    RTPS_DllAPI static bool is_security_enabled();
+
+    RTPS_DllAPI static void set_enforce(bool enable);
+
+    RTPS_DllAPI static bool is_enforcing();
+#endif
 };
 
 }  // namespace xmlparser

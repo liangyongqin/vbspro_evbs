@@ -29,6 +29,7 @@
 #include <elog/Log.hpp>
 #include <edds/dds/core/policy/ParameterList.hpp>
 #include <edds/dds/core/policy/QosPoliciesSerializer.hpp>
+#include "xmlparser/xmlutils/DSFLocator.hpp"
 
 #include "ProxyDataFilters.hpp"
 #include <rtps/participant/RTPSParticipantImpl.h>
@@ -111,6 +112,7 @@ ReaderProxyData& ReaderProxyData::operator=(const ReaderProxyData& readerInfo) {
     m_crc16Idl = readerInfo.m_crc16Idl;
     is_request_enable_ = readerInfo.is_request_enable_;
     m_type_plain = readerInfo.m_type_plain;
+    m_hostId = readerInfo.m_hostId;
     return *this;
 }
 
@@ -440,21 +442,31 @@ bool ReaderProxyData::readFromCDRMessage(CDRMessage_t* msg_cdr, RTPSParticipantI
                 if (!edds::dds::ParameterSerializer<ParameterLocator_t>::read_from_cdr_message(p, msg, plength)) {
                     return false;
                 }
+                elogInfo(RTPS_READER_PROXY,
+                         "Remote reader Locator carried in the message: " << p.locator << " guid: " << m_guid);
                 if (p.locator.kind == LOCATOR_KIND_SHM) {
-                    is_filtered(true);
                     break;
                 }
                 if (p.locator.kind == LOCATOR_KIND_DSF) {
                     remote_locators_.add_unicast_locator(p.locator);
-                } else if (p.locator.kind == LOCATOR_KIND_UDPv4) {
-                    bool bRegistered = localParticipant->registed_user_transport();
+                    break;
+                } else if (p.locator.kind == LOCATOR_KIND_UDS) {
+                    bool bRegistered = localParticipant->registed_user_transport(
+                        vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS);
                     if (!bRegistered) {
                         remote_locators_.add_unicast_locator(p.locator);
                         break;
                     }
+                    is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDS, true);
+                } else if (p.locator.kind == LOCATOR_KIND_UDPv4) {
+                    bool bRegistered = localParticipant->registed_user_transport(
+                        vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP);
+                    if (!bRegistered) {
+                        remote_locators_.add_unicast_locator(p.locator);
+                        break;
+                    }
+                    is_filtered(vbs::RemoteEndpointInfo::LocatorType::LOCATOR_TYPE_UDP, true);
                 }
-                elogInfo(RTPS_READER_PROXY,
-                         "Remote reader Locator carried in the message: " << p.locator << " guid: " << m_guid);
                 Locator_t temp_locator;
                 if (localParticipant->network_factory()->transform_remote_locator(
                         localParticipant->get_transport_name(), p.locator, temp_locator) &&
@@ -463,7 +475,6 @@ bool ReaderProxyData::readFromCDRMessage(CDRMessage_t* msg_cdr, RTPSParticipantI
                                                       &are_shm_default_locators_present, &remote_locators_,
                                                       temp_locator, true);
                 }
-                is_filtered(true);
                 break;
             }
             case edds::dds::PID_MULTICAST_LOCATOR: {
@@ -594,7 +605,7 @@ bool ReaderProxyData::readFromCDRMessage(CDRMessage_t* msg_cdr, RTPSParticipantI
             return true;
         }
     } catch (std::bad_alloc& ba) {
-        std::cerr << "bad_alloc caught: " << ba.what() << '\n';
+        elogWarning(XTYPES, "readFromCDRMessage(Reader proxy) " << m_topicName << " bad_alloc caught: " << ba.what());
     }
 
     return false;
@@ -631,6 +642,8 @@ void ReaderProxyData::clear() {
     is_request_enable(false);
 
     m_type_plain = false;
+    set_host_id(0);
+    set_pid(0);
 }
 
 bool ReaderProxyData::is_update_allowed(const ReaderProxyData& rdata) const {
@@ -652,6 +665,8 @@ void ReaderProxyData::update(ReaderProxyData* rdata) {
     m_isAlive = rdata->m_isAlive;
     content_filter_ = rdata->content_filter_;
     is_request_enable_ = rdata->is_request_enable_;
+    set_host_id(rdata->m_hostId);
+    set_pid(rdata->m_pid);
 }
 
 void ReaderProxyData::copy(ReaderProxyData* rdata) {
@@ -673,6 +688,8 @@ void ReaderProxyData::copy(ReaderProxyData* rdata) {
     content_filter_ = rdata->content_filter_;
     m_type_plain = rdata->m_type_plain;
     is_request_enable_ = rdata->is_request_enable_;
+    set_host_id(rdata->m_hostId);
+    set_pid(rdata->m_pid);
 }
 
 void ReaderProxyData::add_unicast_locator(const Locator_t& locator) {
@@ -740,12 +757,30 @@ void ReaderProxyData::set_remote_locators(const RemoteLocatorList& locators, RTP
     }
 }
 
-void ReaderProxyData::is_filtered(bool filter) {
-    is_filtered_ = filter;
+RTPS_DllAPI void ReaderProxyData::has_udp_dsf_locators(bool& take_udp_locator, uint32_t& queue_id) {
+    take_udp_locator = false;
+    bool found_dsf = false;
+    for (auto& loc : remote_locators_.unicast) {
+        if (!take_udp_locator && loc.kind == LOCATOR_KIND_UDPv4) {
+            take_udp_locator = true;
+        } else if (!found_dsf && loc.kind == LOCATOR_KIND_DSF) {
+            uint32_t pool_id;
+            found_dsf = true;
+            DSFLocator::get_locator_information(loc, pool_id, queue_id);
+        }
+
+        if (take_udp_locator && found_dsf) {
+            break;
+        }
+    }
 }
 
-bool ReaderProxyData::is_filtered() const {
-    return is_filtered_;
+void ReaderProxyData::is_filtered(vbs::RemoteEndpointInfo::LocatorType type, bool filter) {
+    is_filtered_[type] = filter;
+}
+
+bool ReaderProxyData::is_filtered(vbs::RemoteEndpointInfo::LocatorType type) const {
+    return is_filtered_[type];
 }
 
 void ReaderProxyData::is_request_enable(bool enable) {

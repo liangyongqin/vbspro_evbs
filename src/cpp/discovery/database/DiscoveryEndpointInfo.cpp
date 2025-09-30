@@ -54,6 +54,8 @@ void DiscoveryEndpointInfo::to_json(nlohmann::json& j) const {
     DiscoverySharedInfo::to_json(j);
     j["topic"] = topic_;
     j["type"] = type_name_;
+    j["take_locator"] = take_locator_;
+    j["queue_id"] = dsf_queue_id;
 }
 
 void DiscoveryEndpointInfo::set_qos(EndpointQos& qos) {
@@ -62,6 +64,34 @@ void DiscoveryEndpointInfo::set_qos(EndpointQos& qos) {
 
 EndpointQos DiscoveryEndpointInfo::get_qos() const {
     return qos_;
+}
+
+bool DiscoveryEndpointInfo::take_locator() const {
+    return take_locator_;
+}
+
+void DiscoveryEndpointInfo::take_locator(bool take_locator) {
+    take_locator_ = take_locator;
+}
+
+uint32_t DiscoveryEndpointInfo::get_queue_id() const {
+    return dsf_queue_id;
+}
+
+void DiscoveryEndpointInfo::set_queue_id(uint32_t queue_id) {
+    dsf_queue_id = queue_id;
+}
+
+bool DiscoveryEndpointInfo::is_authenticated_writers(GuidPrefix_t writer_guid) const {
+    return authenticated_writers_.find(writer_guid) != authenticated_writers_.end();
+}
+
+void DiscoveryEndpointInfo::insert_authenticated_writers(GuidPrefix_t writer_guid) {
+    authenticated_writers_.insert(writer_guid);
+}
+
+void DiscoveryEndpointInfo::remove_authenticated_writers(GuidPrefix_t writer_guid) {
+    (void)authenticated_writers_.erase(writer_guid);
 }
 
 bool DiscoveryEndpointInfo::valid_matching(DiscoveryEndpointInfo& winfo, const GUID_t& writer_guid,

@@ -88,6 +88,7 @@ bool EDP::newLocalReaderProxyData(RTPSReader* reader, const TopicAttributes& att
 
     reader->setIdlCrc16(att.getTopicCrc16Idl());
     reader->setTopicName(att.getTopicName().to_string());
+    reader->register_peroid_metrics(att.getTopicName().to_string());
 
     auto init_fun = [this, reader, &att, &rqos, content_filter](ReaderProxyData* rpd, bool updating,
                                                                 const ParticipantProxyData& participant_data,
@@ -168,6 +169,7 @@ bool EDP::newLocalWriterProxyData(RTPSWriter* writer, const TopicAttributes& att
 
     writer->setIdlCrc16(att.getTopicCrc16Idl());
     writer->setTopicName(att.getTopicName().to_string());
+    writer->register_peroid_metrics(att.getTopicName().to_string());
 
     auto init_fun = [this, writer, &att, &wqos](WriterProxyData* wpd, bool updating,
                                                 const ParticipantProxyData& participant_data,
@@ -379,7 +381,7 @@ bool EDP::valid_matching(const WriterProxyData* wdata, const ReaderProxyData* rd
 
     if (((wdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_PROCESS) ||
          (rdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_PROCESS)) &&
-        wdata->guid().is_on_same_process_as(rdata->guid())) {
+        wdata->guid().is_on_same_process_as(wdata->get_pid(), rdata->guid(), rdata->get_pid())) {
         logDebug(RTPS_EDP, "Intra process communication is disabled for writer of " << wdata->topicName());
         (void)reason.set(MatchingFailureMask::inconsistent_topic);
         return false;
@@ -387,7 +389,7 @@ bool EDP::valid_matching(const WriterProxyData* wdata, const ReaderProxyData* rd
 
     if (((wdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_HOST) ||
          (rdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_HOST)) &&
-        wdata->guid().is_on_same_host_as(rdata->guid())) {
+        wdata->guid().is_on_same_host_as(wdata->get_host_id(), rdata->guid(), rdata->get_host_id())) {
         logDebug(RTPS_EDP, "Intra host communication is disabled for writer of " << wdata->topicName());
         (void)reason.set(MatchingFailureMask::inconsistent_topic);
         return false;
@@ -395,7 +397,7 @@ bool EDP::valid_matching(const WriterProxyData* wdata, const ReaderProxyData* rd
 
     if (((wdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTER_HOST) ||
          (rdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTER_HOST)) &&
-        !wdata->guid().is_on_same_host_as(rdata->guid())) {
+        !wdata->guid().is_on_same_host_as(wdata->get_host_id(), rdata->guid(), rdata->get_host_id())) {
         logDebug(RTPS_EDP, "Inter host communication is disabled for writer of " << wdata->topicName());
         (void)reason.set(MatchingFailureMask::inconsistent_topic);
         return false;
@@ -450,7 +452,7 @@ bool EDP::valid_matching(const WriterProxyData* wdata, const ReaderProxyData* rd
                                               << " has different Ownership Kind");
         (void)incompatible_qos.set(edds::dds::OWNERSHIP_QOS_POLICY_ID);
     }
-
+#if 0
     if (wdata->m_qos.m_deadline.period > rdata->m_qos.m_deadline.period) {
         elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,
                   "INCOMPATIBLE QOS (topic: " << rdata->topicName() << "):Remote reader " << rdata->guid()
@@ -458,14 +460,14 @@ bool EDP::valid_matching(const WriterProxyData* wdata, const ReaderProxyData* rd
                                               << " > " << rdata->m_qos.m_deadline.period);
         (void)incompatible_qos.set(edds::dds::DEADLINE_QOS_POLICY_ID);
     }
-#if 0
+
     if (!wdata->m_qos.m_disablePositiveACKs.enabled && rdata->m_qos.m_disablePositiveACKs.enabled)
     {
         elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,
                 "Incompatible Disable Positive Acks QoS: writer is enabled but reader is not");
         incompatible_qos.set(edds::dds::DISABLEPOSITIVEACKS_QOS_POLICY_ID);
     }
-#endif
+
     if (wdata->m_qos.m_liveliness.lease_duration > rdata->m_qos.m_liveliness.lease_duration) {
         elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,
                   "(topic: " << rdata->topicName()
@@ -481,7 +483,7 @@ bool EDP::valid_matching(const WriterProxyData* wdata, const ReaderProxyData* rd
             "(topic: " << rdata->topicName() << ") Incompatible liveliness kinds: offered kind is < requested kind");
         (void)incompatible_qos.set(edds::dds::LIVELINESS_QOS_POLICY_ID);
     }
-
+#endif
     if (rdata->m_qos.m_e2eProtecion.needCheckEnableFlag || wdata->m_qos.m_e2eProtecion.needCheckEnableFlag) {
         if (wdata->m_qos.m_e2eProtecion.enabled != rdata->m_qos.m_e2eProtecion.enabled) {
             elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,
@@ -588,7 +590,7 @@ bool EDP::valid_matching(const ReaderProxyData* rdata, const WriterProxyData* wd
 
     if (((wdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_PROCESS) ||
          (rdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_PROCESS)) &&
-        wdata->guid().is_on_same_process_as(rdata->guid())) {
+        wdata->guid().is_on_same_process_as(wdata->get_pid(), rdata->guid(), rdata->get_pid())) {
         logDebug(RTPS_EDP, "Intra process communication is disabled for reader of " << wdata->topicName());
         (void)reason.set(MatchingFailureMask::inconsistent_topic);
         return false;
@@ -596,7 +598,7 @@ bool EDP::valid_matching(const ReaderProxyData* rdata, const WriterProxyData* wd
 
     if (((wdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_HOST) ||
          (rdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTRA_HOST)) &&
-        wdata->guid().is_on_same_host_as(rdata->guid())) {
+        wdata->guid().is_on_same_host_as(wdata->get_host_id(), rdata->guid(), rdata->get_host_id())) {
         logDebug(RTPS_EDP, "Intra host communication is disabled for reader of " << wdata->topicName());
         (void)reason.set(MatchingFailureMask::inconsistent_topic);
         return false;
@@ -604,7 +606,7 @@ bool EDP::valid_matching(const ReaderProxyData* rdata, const WriterProxyData* wd
 
     if (((wdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTER_HOST) ||
          (rdata->m_qos.m_ipc_mode & IpcMode::DISABLE_INTER_HOST)) &&
-        !wdata->guid().is_on_same_host_as(rdata->guid())) {
+        !wdata->guid().is_on_same_host_as(wdata->get_host_id(), rdata->guid(), rdata->get_host_id())) {
         logDebug(RTPS_EDP, "Inter host communication is disabled for reader of " << wdata->topicName());
         (void)reason.set(MatchingFailureMask::inconsistent_topic);
         return false;
@@ -649,7 +651,7 @@ bool EDP::valid_matching(const ReaderProxyData* rdata, const WriterProxyData* wd
                                               << " has different Ownership Kind");
         (void)incompatible_qos.set(edds::dds::OWNERSHIP_QOS_POLICY_ID);
     }
-
+#if 0
     if (rdata->m_qos.m_deadline.period < wdata->m_qos.m_deadline.period) {
         elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,
                   "INCOMPATIBLE QOS (topic: " << wdata->topicName() << "):RemoteWriter " << wdata->guid()
@@ -657,14 +659,14 @@ bool EDP::valid_matching(const ReaderProxyData* rdata, const WriterProxyData* wd
                                               << " < " << wdata->m_qos.m_deadline.period);
         (void)incompatible_qos.set(edds::dds::DEADLINE_QOS_POLICY_ID);
     }
-#if 0
+
     if (rdata->m_qos.m_disablePositiveACKs.enabled && !wdata->m_qos.m_disablePositiveACKs.enabled)
     {
         elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,
                 "Incompatible Disable Positive Acks QoS: writer is enabled but reader is not");
         incompatible_qos.set(edds::dds::DISABLEPOSITIVEACKS_QOS_POLICY_ID);
     }
-#endif
+
     if (wdata->m_qos.m_liveliness.lease_duration > rdata->m_qos.m_liveliness.lease_duration) {
         elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,
                   "(topic: " << wdata->topicName()
@@ -679,7 +681,7 @@ bool EDP::valid_matching(const ReaderProxyData* rdata, const WriterProxyData* wd
                              << ") Incompatible liveliness kinds: offered kind is < than requested kind");
         (void)incompatible_qos.set(edds::dds::LIVELINESS_QOS_POLICY_ID);
     }
-
+#endif
     if (rdata->m_qos.m_e2eProtecion.needCheckEnableFlag || wdata->m_qos.m_e2eProtecion.needCheckEnableFlag) {
         if (wdata->m_qos.m_e2eProtecion.enabled != rdata->m_qos.m_e2eProtecion.enabled) {
             elogError(RTPS_EDP, RetCode_t::RETCODE_INCONSISTENT_POLICY,

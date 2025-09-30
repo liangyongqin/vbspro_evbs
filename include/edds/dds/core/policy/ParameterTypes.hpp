@@ -95,6 +95,7 @@ using vbsutil::xmlparser::ParameterId_t::PID_GROUP_GUID;
 using vbsutil::xmlparser::ParameterId_t::PID_GROUP_SEQ_NUM;
 using vbsutil::xmlparser::ParameterId_t::PID_HISTORY;
 using vbsutil::xmlparser::ParameterId_t::PID_HOST_NAME;
+using vbsutil::xmlparser::ParameterId_t::PID_HOSTID_PID_INFO;
 using vbsutil::xmlparser::ParameterId_t::PID_IDENTITY_STATUS_TOKEN;
 using vbsutil::xmlparser::ParameterId_t::PID_IDENTITY_TOKEN;
 using vbsutil::xmlparser::ParameterId_t::PID_KEY_HASH;
@@ -671,6 +672,35 @@ class ParameterBuiltinEndpointSet_t : public Parameter_t {
 
 #define PARAMETER_BUILTINENDPOINTSET_LENGTH 4
 
+/**
+ * @ingroup PARAMETER_MODULE
+ */
+class ParameterHostIdPidInfo_t : public Parameter_t {
+ public:
+    //! Host ID <br> By default, 0.
+    uint16_t hostId;
+
+    //! padding
+    uint16_t padding;
+
+    //! Process ID <br> By default, 0.
+    int32_t pid;
+
+    /**
+    * @brief Constructor without parameters
+    */
+    ParameterHostIdPidInfo_t() : hostId(0U), padding(0U), pid(0U) {}
+
+    /**
+    * Constructor using a parameter PID and the parameter length
+    *
+    * @param pid Pid of the parameter
+    * @param in_length Its associated length
+    */
+    ParameterHostIdPidInfo_t(ParameterId_t pid, uint16_t in_length)
+        : Parameter_t(pid, in_length), hostId(0U), padding(0U), pid(0U) {}
+};
+#define PARAMETER_HOSTID_PID_INFO_LENGTH 8U
 /**
  * @ingroup PARAMETER_MODULE
  */

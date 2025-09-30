@@ -286,7 +286,7 @@ bool RTPSMessageCreator::addSubmessageDataBatch(CDRMessage_t* msg, const CacheCh
     msg->msg_endian = LITTLEEND;
 #endif  // if EDDS_IS_BIG_ENDIAN_TARGET
 
-    DataMsgUtils::prepare_submessage_flags(change, topicKind, dataFlag, keyFlag, inlineQosFlag, status);
+    DataMsgUtils::prepare_submessage_flags(change, topicKind, dataFlag, keyFlag, inlineQosFlag, status, inlineQos);
 
     if (inlineQosFlag) {
         flags = flags | BIT(1);
@@ -307,7 +307,7 @@ bool RTPSMessageCreator::addSubmessageDataBatch(CDRMessage_t* msg, const CacheCh
     // Add INLINE QOS AND SERIALIZED PAYLOAD DEPENDING ON FLAGS:
     if (inlineQosFlag)  // inlineQoS
     {
-        DataMsgUtils::serialize_inline_qos(msg, change, topicKind, status);
+        DataMsgUtils::serialize_inline_qos(msg, change, topicKind, status, inlineQos);
     }
 
     for (auto it = change->batch_changes.begin(); it != change->batch_changes.end(); it++) {

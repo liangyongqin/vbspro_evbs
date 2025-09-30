@@ -51,8 +51,6 @@ class DiscoveryPDPDataQueueInfo : public DiscoveryDataQueueInfo {
 
     DiscoveryParticipantChangeData participant_change_data() const { return participant_change_data_; }
 
-    void set_participant_local(bool is_local) { participant_change_data_.set_local(is_local); }
-
  private:
     DiscoveryParticipantChangeData participant_change_data_;
 };
@@ -60,14 +58,20 @@ class DiscoveryPDPDataQueueInfo : public DiscoveryDataQueueInfo {
 class DiscoveryEDPDataQueueInfo : public DiscoveryDataQueueInfo {
  public:
     DiscoveryEDPDataQueueInfo(CacheChange_t* change, const string_255& topic, const vbsutil::xmlparser::ReaderQos& qos,
-                              const string_255& type_name = "")
-        : DiscoveryDataQueueInfo(change), topic_(topic), type_name_(type_name), qos_(qos) {
+                              const string_255& type_name = "", bool take_locator = false, uint32_t queue_id = 0)
+        : DiscoveryDataQueueInfo(change),
+          topic_(topic),
+          type_name_(type_name),
+          qos_(qos),
+          take_locator_(take_locator),
+          dsf_queue_id(queue_id) {
         is_writer = false;
     }
     DiscoveryEDPDataQueueInfo(CacheChange_t* change, const string_255& topic, const vbsutil::xmlparser::WriterQos& qos,
-                              const string_255& type_name = "")
-        : DiscoveryDataQueueInfo(change), topic_(topic), type_name_(type_name), qos_(qos) {
+                              const string_255& type_name = "", bool take_locator = false)
+        : DiscoveryDataQueueInfo(change), topic_(topic), type_name_(type_name), qos_(qos), take_locator_(take_locator) {
         is_writer = true;
+        dsf_queue_id = 0;
     }
 
     DiscoveryEDPDataQueueInfo(const DiscoveryEDPDataQueueInfo& other)
@@ -75,7 +79,9 @@ class DiscoveryEDPDataQueueInfo : public DiscoveryDataQueueInfo {
           topic_(other.topic_),
           type_name_(other.type_name_),
           is_writer(other.is_writer),
-          qos_(other.qos_) {}
+          qos_(other.qos_),
+          take_locator_(other.take_locator_),
+          dsf_queue_id(other.dsf_queue_id) {}
     ~DiscoveryEDPDataQueueInfo() {}
 
     string_255 topic() { return topic_; }
@@ -84,11 +90,17 @@ class DiscoveryEDPDataQueueInfo : public DiscoveryDataQueueInfo {
 
     EndpointQos qos() { return qos_; }
 
+    bool take_locator() { return take_locator_; }
+
+    uint32_t get_queue_id() { return dsf_queue_id; }
+
  private:
     const string_255 topic_;
     const string_255 type_name_;
     bool is_writer;
     EndpointQos qos_;
+    bool take_locator_;
+    uint32_t dsf_queue_id;
 };
 
 } /* namespace ddb */

@@ -26,7 +26,7 @@ RTPSGapBuilder::~RTPSGapBuilder() {
     try {
         (void)flush();
     } catch (const std::exception& e) {
-        std::cerr << "~RTPSGapBuilder catch exception: " << e.what() << "\n";
+        elogWarning(XTYPES, "~RTPSGapBuilder catch exception: " << e.what());
     }
 }
 

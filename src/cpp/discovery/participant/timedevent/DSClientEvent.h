@@ -54,6 +54,7 @@ class DSClientEvent : public TimedEvent {
 
     PDPClient* mp_PDP;
     EDPClient* mp_EDP;
+    double client_sync_interval_;
 };
 } /* namespace rtps */
 } /* namespace ertps */

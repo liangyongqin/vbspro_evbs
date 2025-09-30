@@ -49,7 +49,7 @@ UDSStreamChannelResource::UDSStreamChannelResource(UDSStreamTransportInterface* 
 UDSStreamChannelResource::UDSStreamChannelResource(UDSStreamTransportInterface* parent, asio::io_service& service,
                                                    std::shared_ptr<asio::local::stream_protocol::socket> socket,
                                                    const Locator& locator, const Locator& remote_locator,
-                                                   uint32_t maxMsgSize)
+                                                   uint32_t maxMsgSize, bool is_server)
     : ChannelResource(maxMsgSize),
       service_(service),
       socket_(std::move(socket)),
@@ -57,7 +57,8 @@ UDSStreamChannelResource::UDSStreamChannelResource(UDSStreamTransportInterface* 
       locator_(locator),
       remote_locator_(remote_locator),
       connection_status_(UDSConnectionStatus::eDisconnected),
-      connection_type_(UDSConnectionType::UDS_CONNECT_TYPE) {}
+      connection_type_(UDSConnectionType::UDS_CONNECT_TYPE),
+      is_server_(is_server) {}
 
 UDSStreamChannelResource::~UDSStreamChannelResource() {}
 
@@ -120,12 +121,15 @@ void UDSStreamChannelResource::disconnect() {
         std::error_code ec;
         (void)socket->shutdown(asio::local::stream_protocol::socket::shutdown_both, ec);
         std::string path = socket->local_endpoint().path();
-        service_.post([&, socket_m = std::move(socket)]() {
+        service_.post([&, is_server = is_server_, uds_path = path, socket_m = std::move(socket)]() {
             try {
                 socket_m->cancel();
                 socket_m->close();
-                if (std::remove(path.c_str()) != 0 && errno != ENOENT) {
-                    logWarning(UDSSTREAM, "Failed to remove socket when disconnect!!!");
+                if (!is_server) {
+                    if (std::remove(uds_path.c_str()) != 0 && errno != ENOENT) {
+                        logWarning(UDSSTREAM, "Failed to remove socket when disconnect!!!");
+                    }
+                    logDebug(UDSSTREAM, "is_server:" << is_server << " remove path:" << uds_path);
                 }
             } catch (std::exception&) {}
         });

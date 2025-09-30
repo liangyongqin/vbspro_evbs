@@ -59,6 +59,7 @@
 #include <deps/common/SystemInfo.hpp>
 #include <ertps/utils/TimeConversion.h>
 #include <edds/dds/builtin/lookup/LookupManager.hpp>
+#include <xmlparser/XMLParserPart.h>
 
 using namespace vbs::common;
 
@@ -361,6 +362,8 @@ bool PDPClient::create_ds_pdp_reliable_endpoints(DiscoveryServerPDPEndpoints& en
     }
 #endif  // HAVE_SECURITY
 
+    endpoints.writer.listener_.reset(new PDPClientPUBListener(this));
+
     RTPSWriter* wout = nullptr;
 #if HAVE_SECURITY
     EntityId_t writer_entity =
@@ -368,7 +371,8 @@ bool PDPClient::create_ds_pdp_reliable_endpoints(DiscoveryServerPDPEndpoints& en
 #else
     EntityId_t writer_entity = c_EntityId_SPDPWriter;
 #endif  // if HAVE_SECURITY
-    if (mp_RTPSParticipant->createWriter(&wout, watt, endpoints.writer.history_.get(), nullptr, writer_entity, true)) {
+    if (mp_RTPSParticipant->createWriter(&wout, watt, endpoints.writer.history_.get(), endpoints.writer.listener_.get(),
+                                         writer_entity, true)) {
         endpoints.writer.writer_ = dynamic_cast<ertps::rtps::StatefulWriter*>(wout);
 
 #if HAVE_SECURITY
@@ -409,7 +413,7 @@ void PDPClient::assignRemoteEndpoints(ParticipantProxyData* pdata) {
             std::string part_type = check_participant_type(pdata->m_properties);
             if (part_type == edds::rtps::ParticipantType::SERVER || part_type == edds::rtps::ParticipantType::BACKUP) {
                 // Add new servers to the connected list
-                logDebug(RTPS_PDP_CLIENT, "Server [" << pdata->m_guid.guidPrefix << "] matched.");
+                logInfo(RTPS_PDP_CLIENT, "Server [" << pdata->m_guid.guidPrefix << "] matched ");
                 RemoteServerAttributes server;
                 server.guidPrefix = pdata->m_guid.guidPrefix;
                 for (const Locator_t& locator : pdata->metatraffic_locators.multicast) {
@@ -419,6 +423,7 @@ void PDPClient::assignRemoteEndpoints(ParticipantProxyData* pdata) {
                     server.metatrafficUnicastLocatorList.push_back(locator);
                 }
                 connected_servers_.push_back(server);
+                mp_sync->restart_timer();
 
                 // Match incoming server
 #if HAVE_SECURITY
@@ -442,6 +447,7 @@ void PDPClient::assignRemoteEndpoints(ParticipantProxyData* pdata) {
         // 2.需要加密且已有密钥则免认证--说明DServer已经为Client派生
         const security::ParticipantSecurityAttributes& sec_attrs = mp_RTPSParticipant->security_attributes();
         bool green_light = ((sec_attrs.mask() & ~PARTICIPANT_SECURITY_ATTRIBUTES_FLAG_IS_VALID) == 0);
+        const bool permissive = !vbsutil::xmlparser::XMLParserpart::is_enforcing();
         pdata->is_client = is_remote_client;
         logDebug(RTPS_EDP, "pdpclient remote participant is client:" << is_remote_client);
         if (is_remote_client) {
@@ -454,6 +460,7 @@ void PDPClient::assignRemoteEndpoints(ParticipantProxyData* pdata) {
             }
             return;
         }
+        green_light = green_light && permissive;  // No encryption and permissive
         if (mp_RTPSParticipant->security_manager().discovered_participant(*pdata) || green_light)
 #endif  // HAVE_SECURITY
         {
@@ -472,7 +479,7 @@ void PDPClient::notifyAboveRemoteEndpoints(const ParticipantProxyData& pdata, bo
         std::string part_type = check_participant_type(pdata.m_properties);
         if (part_type == edds::rtps::ParticipantType::SERVER || part_type == edds::rtps::ParticipantType::BACKUP) {
             // Add new servers to the connected list
-            logDebug(RTPS_PDP_CLIENT, "Secure Server [" << pdata.m_guid.guidPrefix << "] matched.");
+            logInfo(RTPS_PDP_CLIENT, "Secure Server [" << pdata.m_guid.guidPrefix << "] matched ");
             RemoteServerAttributes server;
             server.guidPrefix = pdata.m_guid.guidPrefix;
             for (const Locator_t& locator : pdata.metatraffic_locators.multicast) {
@@ -527,6 +534,14 @@ void PDPClient::perform_builtin_endpoints_matching(const ParticipantProxyData& p
 
     if (mp_builtin->tlm_ != nullptr) {
         mp_builtin->tlm_->assign_remote_endpoints(pdata);
+    }
+    // Get the participant proxy data of the server
+    if (pdata.get_participant_type() == edds::rtps::ParticipantType::SERVER ||
+        pdata.get_participant_type() == edds::rtps::ParticipantType::BACKUP) {
+        // Match EDP endpoints with this server if necessary
+        if (!mp_EDP->areRemoteEndpointsMatched(&pdata)) {
+            mp_EDP->assignRemoteEndpoints(pdata, true);
+        }
     }
 }
 
@@ -735,7 +750,6 @@ void PDPClient::announceParticipantState(bool new_change, bool dispose, WritePar
                             locators.push_back(svr.metatrafficUnicastLocatorList);
                         }
                     }
-
                     direct_send(getRTPSParticipant(), locators, *pPD);
 
                     // Ping done independently of which triggered the announcement.
@@ -950,6 +964,12 @@ bool PDPClient::get_participant_of_name(const std::string& participant_name, Dis
     (void)part_info;
     elogWarning(RTPS_PDP, "The entity is Client.");
     return false;
+}
+
+void PDPClient::restart_sync_timer() {
+    mp_sync->update_interval_millisec(PDP_RESTART_TIMER_DELAY);
+    mp_sync->cancel_timer();
+    mp_sync->restart_timer();
 }
 
 } /* namespace rtps */

@@ -41,6 +41,7 @@
 
 #include <edds/dds/core/policy/ParameterList.hpp>
 #include <deps/common/shared_mutex.hpp>
+#include <xmlparser/XMLParserPart.h>
 
 #if !defined(_WIN32)
 #include <tracepoint/TracePointManager.hpp>
@@ -147,8 +148,18 @@ void MessageReceiver::process_data_message_with_security(const EntityId_t& reade
     auto process_message = [&change, this](RTPSReader* reader) {
         MessageLog(reader->getTopicName(), change.writerGUID, MSG_TRACE_TYPE_RECV_IN, change.sequenceNumber.to64long(),
                    change.sourceTimestamp, change.serializedPayload.length);
+        if (reader->getGuid().entityId == participant_stateless_message_reader_entity_id &&
+            change.writerGUID.entityId == participant_stateless_message_writer_entity_id) {
+            std::ostringstream oss;
+            oss << change.writerGUID << " " << reader->getGuid();
+            elogInfoKeyT(SECURITY, oss.str(),
+                         "Process handshake message from " << change.writerGUID << " to " << reader->getGuid()
+                                                           << " length " << change.serializedPayload.length);
+        }
         if (!reader->getAttributes().security_attributes().is_payload_protected) {
+            reader->before_process_data();
             (void)reader->processDataMsg(&change);
+            reader->after_process_data();
             return;
         }
 
@@ -165,7 +176,9 @@ void MessageReceiver::process_data_message_with_security(const EntityId_t& reade
         std::swap(change.serializedPayload.length, crypto_payload_.length);
 
         SerializedPayload_t original_payload = change.serializedPayload;
+        reader->before_process_data();
         (void)reader->processDataMsg(&change);
+        reader->after_process_data();
         IPayloadPool* payload_pool = change.payload_owner();
         if (payload_pool) {
             (void)payload_pool->release_payload(change);
@@ -179,6 +192,9 @@ void MessageReceiver::process_data_message_with_security(const EntityId_t& reade
     if (get_compatible()) {
         findAllReaders(c_EntityId_Compatible_SPDPReader, process_message);
     } else {
+        if (reader_id == participant_stateless_message_reader_entity_id) {
+            logInfo(SECURIYT, "Try to find reader for " << reader_id);
+        }
         findAllReaders(reader_id, process_message);
     }
 }
@@ -190,8 +206,18 @@ void MessageReceiver::process_data_fragment_message_with_security(const EntityId
                             this](RTPSReader* reader) {
         MessageLog(reader->getTopicName(), change.writerGUID, MSG_TRACE_TYPE_RECV_IN, change.sequenceNumber.to64long(),
                    change.sourceTimestamp, change.serializedPayload.length);
+        if (reader->getGuid().entityId == participant_stateless_message_reader_entity_id &&
+            change.writerGUID.entityId == participant_stateless_message_writer_entity_id) {
+            std::ostringstream oss;
+            oss << change.writerGUID << " " << reader->getGuid();
+            elogInfoKeyT(SECURITY, oss.str(),
+                         "Process handshake message(frag) from " << change.writerGUID << " to " << reader->getGuid()
+                                                                 << " length " << change.serializedPayload.length);
+        }
         if (!reader->getAttributes().security_attributes().is_payload_protected) {
+            reader->before_process_data();
             (void)reader->processDataFragMsg(&change, sample_size, fragment_starting_num, fragments_in_submessage);
+            reader->after_process_data();
             return;
         }
 
@@ -206,7 +232,9 @@ void MessageReceiver::process_data_fragment_message_with_security(const EntityId
 
         std::swap(change.serializedPayload.data, crypto_payload_.data);
         std::swap(change.serializedPayload.length, crypto_payload_.length);
+        reader->before_process_data();
         (void)reader->processDataFragMsg(&change, sample_size, fragment_starting_num, fragments_in_submessage);
+        reader->after_process_data();
         std::swap(change.serializedPayload.data, crypto_payload_.data);
         std::swap(change.serializedPayload.length, crypto_payload_.length);
     };
@@ -219,7 +247,7 @@ void MessageReceiver::process_data_fragment_message_with_security(const EntityId
 #ifdef BATCH_SEND_ENABLE
 void MessageReceiver::process_data_batch_message_without_security(const EntityId_t& reader_id, CacheChange_t& change) {
     auto process_message = [&change](RTPSReader* reader) {
-        reader->processMsg(&change);
+        reader->processDataBatchMsg(&change);
     };
 
     findAllReaders(reader_id, process_message);
@@ -231,8 +259,9 @@ void MessageReceiver::process_data_message_without_security(const EntityId_t& re
         MessageLog(reader->getTopicName(), change.writerGUID, MSG_TRACE_TYPE_RECV_IN, change.sequenceNumber.to64long(),
                    change.sourceTimestamp, change.serializedPayload.length);
         logDebug(RTPS_MSG_IN, "find reader " << change.readerGUID);
-
+        reader->before_process_data();
         (void)reader->processDataMsg(&change);
+        reader->after_process_data();
     };
 
     if (reader_id == c_EntityId_Unknown) {
@@ -269,7 +298,9 @@ void MessageReceiver::process_data_fragment_message_without_security(const Entit
     auto process_message = [&change, sample_size, fragment_starting_num, fragments_in_submessage](RTPSReader* reader) {
         MessageLog(reader->getTopicName(), change.writerGUID, MSG_TRACE_TYPE_RECV_IN, change.sequenceNumber.to64long(),
                    change.sourceTimestamp, change.serializedPayload.length);
+        reader->before_process_data();
         (void)reader->processDataFragMsg(&change, sample_size, fragment_starting_num, fragments_in_submessage);
+        reader->after_process_data();
     };
 
     findAllReaders(reader_id, process_message);
@@ -677,9 +708,11 @@ bool MessageReceiver::checkAuthToken(const GUID_t& fromGUID, const GUID_t& toGUI
         return true;
     }
 
-    // green light
-    (void)participant_->security_manager().checkAuthToken(fromGUID, toGUID, seq, msg_info.auth_token_);
-    return true;
+    // green light or not
+    const bool permissive = !vbsutil::xmlparser::XMLParserpart::is_enforcing();
+    bool ret =
+        participant_->security_manager().checkAuthToken(fromGUID, toGUID, seq, msg_info.auth_token_) || permissive;
+    return ret;
 }
 #endif
 

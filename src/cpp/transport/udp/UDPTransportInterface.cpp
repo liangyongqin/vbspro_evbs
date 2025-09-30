@@ -45,62 +45,31 @@ unsigned short trans_trans_interface_semaphore SEC(".probes");
 
 void usdt_in_udp_transport(unsigned char* send_buffer, uint32_t send_buffer_size, uint64_t timestamp,
                            asio::ip::address& local_address, const Locator_t& remote_locator, uint32_t mask_len) {
-    const unsigned char* data_ptr = send_buffer + send_buffer_size;
-    uint8_t trace_point_status;
-    memcpy(&trace_point_status, data_ptr, sizeof(trace_point_status));
-    data_ptr += sizeof(trace_point_status);
-    if (trace_point_status == vbsutil::tracepoint::ON_EXPORT && trans_trans_interface_semaphore) {
-        auto src_ip_bytes = local_address.to_v4().to_bytes();
-        uint32_t src_ip = static_cast<uint32_t>(src_ip_bytes[0]) | (static_cast<uint32_t>(src_ip_bytes[1]) << 8) |
-                          (static_cast<uint32_t>(src_ip_bytes[2]) << 16) |
-                          (static_cast<uint32_t>(src_ip_bytes[3]) << 24);
-        auto dst_ip_bytes = IPLocator::getIPv4(remote_locator);
-        uint32_t dst_ip = static_cast<uint32_t>(dst_ip_bytes[0]) | (static_cast<uint32_t>(dst_ip_bytes[1]) << 8) |
-                          (static_cast<uint32_t>(dst_ip_bytes[2]) << 16) |
-                          (static_cast<uint32_t>(dst_ip_bytes[3]) << 24);
-        uint32_t additional_data_size;
-        memcpy(&additional_data_size, data_ptr, sizeof(additional_data_size));
-        data_ptr += sizeof(additional_data_size);
-        if (additional_data_size == 0) {
-            return;
+    auto& trace_point_info = vbsutil::tracepoint::TracePointManager::get_trace_point_info();
+    if (trace_point_info.trace_point_status == vbsutil::tracepoint::ON_EXPORT) {
+        if (trans_trans_interface_semaphore) {
+            auto src_ip_bytes = local_address.to_v4().to_bytes();
+            uint32_t src_ip = static_cast<uint32_t>(src_ip_bytes[0]) | (static_cast<uint32_t>(src_ip_bytes[1]) << 8) |
+                              (static_cast<uint32_t>(src_ip_bytes[2]) << 16) |
+                              (static_cast<uint32_t>(src_ip_bytes[3]) << 24);
+            auto dst_ip_bytes = IPLocator::getIPv4(remote_locator);
+            uint32_t dst_ip = static_cast<uint32_t>(dst_ip_bytes[0]) | (static_cast<uint32_t>(dst_ip_bytes[1]) << 8) |
+                              (static_cast<uint32_t>(dst_ip_bytes[2]) << 16) |
+                              (static_cast<uint32_t>(dst_ip_bytes[3]) << 24);
+
+            for (auto& info : trace_point_info.data_infos) {
+                uint32_t seq_num = info.seq_num;
+                uint32_t offset = info.offset;
+                uint32_t length = info.length;
+
+                vbsutil::tracepoint::UsdtInfo usdt_info = {seq_num, timestamp, trace_point_info.vbs_version, trace_point_info.domain_id,
+                                                           src_ip,  dst_ip, mask_len, vbsutil::tracepoint::ROLE_PUB};
+                unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
+                unsigned char* addr = reinterpret_cast<unsigned char*>(send_buffer + offset);
+                FOLLY_SDT_WITH_SEMAPHORE4(trans, trans_interface, usdt_msg_addr, trace_point_info.topic_name.c_str(), addr, length);
+            }
         }
-        uint32_t topic_name_length;
-        memcpy(&topic_name_length, data_ptr, sizeof(topic_name_length));
-        data_ptr += sizeof(topic_name_length);
-
-        std::string topic_name(reinterpret_cast<const char*>(data_ptr), topic_name_length);
-        data_ptr += topic_name_length;
-
-        uint32_t vbs_version;
-        memcpy(&vbs_version, data_ptr, sizeof(vbs_version));
-        data_ptr += sizeof(vbs_version);
-
-        uint32_t domain_id;
-        memcpy(&domain_id, data_ptr, sizeof(domain_id));
-        data_ptr += sizeof(domain_id);
-
-        uint32_t data_info_count;
-        memcpy(&data_info_count, data_ptr, sizeof(data_info_count));
-        data_ptr += sizeof(data_info_count);
-
-        for (uint32_t i = 0; i < data_info_count; ++i) {
-            uint32_t seq_num, offset, length;
-
-            memcpy(&seq_num, data_ptr, sizeof(seq_num));
-            data_ptr += sizeof(seq_num);
-
-            memcpy(&offset, data_ptr, sizeof(offset));
-            data_ptr += sizeof(offset);
-
-            memcpy(&length, data_ptr, sizeof(length));
-            data_ptr += sizeof(length);
-
-            vbsutil::tracepoint::UsdtInfo usdt_info = {seq_num, timestamp, vbs_version, domain_id,
-                                                       src_ip,  dst_ip,    mask_len,    vbsutil::tracepoint::ROLE_PUB};
-            unsigned char* usdt_msg_addr = reinterpret_cast<unsigned char*>(&usdt_info);
-            unsigned char* addr = reinterpret_cast<unsigned char*>(send_buffer + offset);
-            FOLLY_SDT_WITH_SEMAPHORE4(trans, trans_interface, usdt_msg_addr, topic_name.c_str(), addr, length);
-        }
+        trace_point_info.clear();
     }
 }
 #endif
@@ -334,8 +303,8 @@ UDPChannelResource* UDPTransportInterface::CreateInputChannelResource(const std:
             logInfo(RTPS_MSG_OUT, "UDPTransport UDP (input) IP/DEV:" << sInterface << ":" << port);
         } catch (asio::system_error const& e) {
             (void)e;
-            logInfo(RTPS_MSG_OUT,
-                    "UDPTransport " << sInterface << " Error binding at port: " << port << " with msg: " << e.what());
+            elogInfoT(RTPS_MSG_OUT,
+                      "UDPTransport " << sInterface << " Error binding at port: " << port << " with msg: " << e.what());
             return nullptr;
         }
         p_channel_resource =
@@ -398,14 +367,29 @@ bool UDPTransportInterface::OpenOutputChannel(SendResourceList& sender_resource_
                         vbsUDPSocket multicastSocket =
                             OpenAndBindUnicastOutputSocket(generate_endpoint((*locIt).name, 0), real_port);
                         SetSocketOutboundInterface(multicastSocket, (*locIt).name);
-
+                        // set DF is FALSE
+#if defined(_WIN32)
+                        BOOL df_flag = FALSE;
+                        if (setsockopt(getSocketPtr(multicastSocket)->native_handle(), IPPROTO_IP, IP_DONTFRAGMENT,
+                                       (const char*)&df_flag, sizeof(df_flag)) == SOCKET_ERROR) {
+                            logError(RTPS_MSG_OUT,
+                                     "setsockopt failed to set IP_DONTFRAGMENT with error: " << WSAGetLastError());
+                        }
+#else
+                        int pmtu = IP_PMTUDISC_DONT;  // 设置为允许分片
+                        if (setsockopt(getSocketPtr(multicastSocket)->native_handle(), IPPROTO_IP, IP_MTU_DISCOVER,
+                                       &pmtu, sizeof(pmtu)) != 0) {
+                            logError(RTPS_MSG_OUT,
+                                     "setsockopt failed to set IP_MTU_DISCOVER with error: " << strerror(errno));
+                        }
+#endif
                         sender_resource_list.emplace_back(
 #ifdef EDDS_XDP_TRANSPORT_COMPILE
-                            static_cast<SenderResource*>(
-                                new UDPSenderResource(*this, multicastSocket, nullptr, (*locIt).mask_len, true)));
+                            static_cast<SenderResource*>(new UDPSenderResource(*this, multicastSocket, nullptr,
+                                                                               (*locIt).mask_len, false, true)));
 #else
                             static_cast<SenderResource*>(
-                                new UDPSenderResource(*this, multicastSocket, (*locIt).mask_len, true)));
+                                new UDPSenderResource(*this, multicastSocket, (*locIt).mask_len, false, true)));
 #endif
                         logDebug(RTPS_MSG_OUT, "UDPTransport(output) IP/DEV:" << (*locIt).name << ":" << real_port
                                                                               << " mask:" << (*locIt).mask_len
@@ -430,6 +414,22 @@ bool UDPTransportInterface::OpenOutputChannel(SendResourceList& sender_resource_
                         OpenAndBindUnicastOutputSocket(GenerateAnyAddressEndpoint(port), real_port);
                     getSocketPtr(unicastSocket)->set_option(ip::multicast::enable_loopback(true));
                     SetSocketOutboundInterface(unicastSocket, localhost_name());
+                    // set DF is FALSE
+#if defined(_WIN32)
+                    BOOL df_flag = FALSE;
+                    if (setsockopt(getSocketPtr(unicastSocket)->native_handle(), IPPROTO_IP, IP_DONTFRAGMENT,
+                                   (const char*)&df_flag, sizeof(df_flag)) == SOCKET_ERROR) {
+                        logError(RTPS_MSG_OUT,
+                                 "setsockopt failed to set IP_DONTFRAGMENT with error: " << WSAGetLastError());
+                    }
+#else
+                    int pmtu = IP_PMTUDISC_DONT;  // 设置为允许分片
+                    if (setsockopt(getSocketPtr(unicastSocket)->native_handle(), IPPROTO_IP, IP_MTU_DISCOVER, &pmtu,
+                                   sizeof(pmtu)) != 0) {
+                        logError(RTPS_MSG_OUT,
+                                 "setsockopt failed to set IP_MTU_DISCOVER with error: " << strerror(errno));
+                    }
+#endif
                     sender_resource_list.emplace_back(
 #ifdef EDDS_XDP_TRANSPORT_COMPILE
                         static_cast<SenderResource*>(
@@ -493,11 +493,10 @@ bool UDPTransportInterface::transform_remote_locator(const Locator& remote_locat
             return true;
         }
 
-        // 允许所有的本机地址通信
         // If we get here, the locator is a local unicast address
-        // if (!is_locator_allowed(result_locator)) {
-        //     return false;
-        // }
+        if (!is_locator_allowed(result_locator)) {
+            return false;
+        }
 
         //(if the whitelist is not empty and loopback is in the whitelist, use loopback )
         Locator loopbackLocator;

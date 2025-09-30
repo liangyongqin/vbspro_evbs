@@ -128,7 +128,7 @@ class AESGCMGMAC_KeyFactory : public CryptoKeyFactory, public std::enable_shared
     // Storage for KeyIds in use
     std::vector<CryptoTransformKeyId> m_CryptoTransformKeyIds;
 
-    std::map<GuidPrefix_t, std::vector<uint8_t>> shared_keys_;
+    std::unordered_map<GuidPrefix_t, std::vector<uint8_t>> shared_keys_;
 };
 
 }  // namespace security

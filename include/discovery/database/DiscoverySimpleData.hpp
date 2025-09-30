@@ -48,6 +48,9 @@ class SimpleSendData {
     evbs::ertps::rtps::Time_t set_announce(evbs::ertps::rtps::Time_t announce) { return announce_ = announce; }
     GuidPrefix_t get_source_paticipant() const { return src_paticipant_; }
     GuidPrefix_t get_dest_paticipant() const { return dst_paticipant_; }
+    bool is_initial_mode() const { return count < initial_announcements_count; }
+    void increase_count() { count++; }
+    void reset_count() { count = 0; }
 
     bool operator==(const SimpleSendData& other) const {
         return get_source_paticipant() == other.get_source_paticipant() &&
@@ -59,6 +62,8 @@ class SimpleSendData {
     GuidPrefix_t dst_paticipant_;
     evbs::ertps::rtps::Time_t next_time_;
     evbs::ertps::rtps::Time_t announce_;
+    int count = 0;
+    static constexpr int initial_announcements_count = 3;
 };
 
 class SimpleCacheChange {
