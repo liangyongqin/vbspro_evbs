@@ -134,28 +134,33 @@ bool ProcessExitMonitor::init() {
     }
 
     // Subscribe to proc events
-    struct {
-        struct nlmsghdr nl_hdr;
-        struct cn_msg cn_msg;
-        enum proc_cn_mcast_op op;
-    } __attribute__((__packed__)) nl_req;
+    constexpr std::size_t req_size(sizeof(nlmsghdr) + sizeof(cn_msg) + sizeof(enum proc_cn_mcast_op));
+    std::vector<uint8_t> nl_req;
+    nl_req.resize(req_size);
 
-    memset(&nl_req, 0, sizeof(nl_req));
-    nl_req.nl_hdr.nlmsg_len = sizeof(nl_req);
-    nl_req.nl_hdr.nlmsg_type = NLMSG_DONE;
-    nl_req.nl_hdr.nlmsg_flags = 0;
-    nl_req.nl_hdr.nlmsg_pid = getpid();
-    nl_req.nl_hdr.nlmsg_seq = 0;
-    nl_req.cn_msg.id.idx = CN_IDX_PROC;
-    nl_req.cn_msg.id.val = CN_VAL_PROC;
-    nl_req.cn_msg.len = sizeof(enum proc_cn_mcast_op);
-    nl_req.op = PROC_CN_MCAST_LISTEN;
+    // nl_req contains nlmsg header, cn_msg and op types
+    nlmsghdr *nl_hdr = reinterpret_cast<struct nlmsghdr *>(nl_req.data());
+    cn_msg *cn_msg = reinterpret_cast<struct cn_msg *>(nl_hdr+1);
+    enum proc_cn_mcast_op *op = reinterpret_cast<enum proc_cn_mcast_op *>(cn_msg+1);
 
-    if (send(nl_sock_, &nl_req, sizeof(nl_req), 0) < 0) {
+    nl_hdr->nlmsg_len = req_size;
+    nl_hdr->nlmsg_type = NLMSG_DONE;
+    nl_hdr->nlmsg_flags = 0;
+    nl_hdr->nlmsg_pid = getpid();
+    nl_hdr->nlmsg_seq = 0;
+    cn_msg->id.idx = CN_IDX_PROC;
+    cn_msg->id.val = CN_VAL_PROC;
+    cn_msg->len = sizeof(enum proc_cn_mcast_op);
+    *op = PROC_CN_MCAST_LISTEN;
+
+    if (send(nl_sock_, &nl_req, req_size, 0) < 0) {
         elogError(RTPS_PDP_SERVER, RetCode_t::RETCODE_BAD_PARAMETER, "monitorPid send error: " << strerror(errno));
         close(nl_sock_);
+        std::vector<uint8_t>().swap(nl_req);
         return false;
     }
+
+    std::vector<uint8_t>().swap(nl_req);
 
     logDebug(RTPS_PDP_SERVER, "ProcessExitMonitor initialized successfully");
     return true;
