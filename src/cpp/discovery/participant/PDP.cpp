@@ -76,6 +76,7 @@
 #include <edds/rtps/builtin/data/BuiltinEndpoints.hpp>
 #include <deps/common/SystemInfo.hpp>
 #include <deps/common/shared_mutex.hpp>
+#include <edds/rtps/reader/ReaderDiscoveryInfo.h>
 
 namespace evbs {
 
