@@ -20,6 +20,8 @@ namespace evbs {
 namespace ertps {
 namespace rtps {
 
+using proc_event_enum = decltype(proc_event::what);
+
 // Constructor and destructor
 ProcessExitMonitor::ProcessExitMonitor() : nl_sock_(-1), running_(false) {}
 
@@ -384,7 +386,7 @@ void ProcessExitMonitor::run() {
             }
 
             struct proc_event* ev = (struct proc_event*)cn_hdr->data;
-            if (ev->what == proc_event::PROC_EVENT_EXIT) {
+            if (ev->what == proc_event_enum::PROC_EVENT_EXIT) {
                 int pid = ev->event_data.exit.process_pid;
                 int tgid = ev->event_data.exit.process_tgid;
                 int exit_code = ev->event_data.exit.exit_code;
