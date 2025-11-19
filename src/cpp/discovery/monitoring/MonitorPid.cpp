@@ -133,34 +133,40 @@ bool ProcessExitMonitor::init() {
         return false;
     }
 
-    // Subscribe to proc events
-    constexpr std::size_t req_size(sizeof(nlmsghdr) + sizeof(cn_msg) + sizeof(enum proc_cn_mcast_op));
-    std::vector<uint8_t> nl_req;
-    nl_req.resize(req_size);
+    // Using NLMSG_SPACE ensures proper alignment (typically 4-byte for netlink messages).
+    const size_t op_size = sizeof(enum proc_cn_mcast_op);
+    const size_t total_space = NLMSG_SPACE(sizeof(cn_msg) + op_size);
 
-    // nl_req contains nlmsg header, cn_msg and op types
-    nlmsghdr *nl_hdr = reinterpret_cast<struct nlmsghdr *>(nl_req.data());
-    cn_msg *cn_msg = reinterpret_cast<struct cn_msg *>(nl_hdr+1);
-    enum proc_cn_mcast_op *op = reinterpret_cast<enum proc_cn_mcast_op *>(cn_msg+1);
+    // Use aligned_alloc equivalent via aligned vector or raw buffer with proper alignment
+    std::vector<uint8_t> buffer(total_space, 0);
 
-    nl_hdr->nlmsg_len = req_size;
-    nl_hdr->nlmsg_type = NLMSG_DONE;
+    auto *nl_hdr = reinterpret_cast<nlmsghdr*>(buffer.data());
+    nl_hdr->nlmsg_len   = NLMSG_LENGTH(sizeof(cn_msg) + op_size);  // proper length calculation
+    nl_hdr->nlmsg_type  = NLMSG_DONE;
     nl_hdr->nlmsg_flags = 0;
-    nl_hdr->nlmsg_pid = getpid();
-    nl_hdr->nlmsg_seq = 0;
-    cn_msg->id.idx = CN_IDX_PROC;
-    cn_msg->id.val = CN_VAL_PROC;
-    cn_msg->len = sizeof(enum proc_cn_mcast_op);
-    *op = PROC_CN_MCAST_LISTEN;
+    nl_hdr->nlmsg_pid   = getpid();
+    nl_hdr->nlmsg_seq   = 0;
 
-    if (send(nl_sock_, &nl_req, req_size, 0) < 0) {
+    // Use NLMSG_DATA macro to get properly aligned cn_msg pointer
+    auto *cn_hdr = reinterpret_cast<cn_msg*>(NLMSG_DATA(nl_hdr));
+    cn_hdr->id.idx = CN_IDX_PROC;
+    cn_hdr->id.val = CN_VAL_PROC;
+    cn_hdr->len    = op_size;
+
+    auto *op_ptr = reinterpret_cast<enum proc_cn_mcast_op*>(cn_hdr->data);
+    *op_ptr = PROC_CN_MCAST_LISTEN;
+
+    ssize_t sent = send(nl_sock_, buffer.data(), nl_hdr->nlmsg_len, 0);
+    if (sent < 0) {
         elogError(RTPS_PDP_SERVER, RetCode_t::RETCODE_BAD_PARAMETER, "monitorPid send error: " << strerror(errno));
         close(nl_sock_);
         std::vector<uint8_t>().swap(nl_req);
         return false;
     }
 
-    std::vector<uint8_t>().swap(nl_req);
+    if (sent != static_cast<ssize_t>(nl_hdr->nlmsg_len)) {
+        elogWarning(RTPS_PDP_SERVER, "Partial netlink send, sent=" << sent << " expected=" << nl_hdr->nlmsg_len);
+    }
 
     logDebug(RTPS_PDP_SERVER, "ProcessExitMonitor initialized successfully");
     return true;
