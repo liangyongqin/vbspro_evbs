@@ -1,20 +1,81 @@
 #include "MonitorPid.hpp"
 #include <errno.h>
 #include <unistd.h>
-#ifndef _WIN32
-#include <sys/socket.h>
-#include <linux/netlink.h>
-#include <linux/connector.h>
-#include <linux/cn_proc.h>
-#include <fcntl.h>
-#include <sys/resource.h>
-#include <pthread.h>
-#endif
 #include <map>
 #include <cstring>
 #include <csignal>
 #include <algorithm>
 #include <iomanip>
+
+#ifndef _WIN32
+#include <sys/socket.h>
+#include <linux/version.h>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <pthread.h>
+
+// ============================================================================
+// Kernel compatibility layer for proc connector
+// ============================================================================
+// Linux 2.6.15+ supports proc connector
+// Linux 6.6+ introduced new proc_cn_event structure and PROC_EVENT_NONZERO_EXIT
+
+// Step 1: Check kernel version and include netlink headers
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 15)
+#include <linux/netlink.h>
+#include <linux/connector.h>
+
+// Step 2: Check if proc connector is available
+#if defined(CN_IDX_PROC) && defined(CN_VAL_PROC)
+#define PROC_EVENT_SUPPORTED 1
+#include <linux/cn_proc.h>
+#else  // defined(CN_IDX_PROC) && defined(CN_VAL_PROC)
+#define PROC_EVENT_SUPPORTED 0
+#endif  // defined(CN_IDX_PROC) && defined(CN_VAL_PROC)
+
+#else  // LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 15)
+// Kernel version < 2.6.15: proc connector not available
+#define PROC_EVENT_SUPPORTED 0
+#endif  // LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 15)
+
+// Step 3: Define compatibility layer for different kernel versions
+#if PROC_EVENT_SUPPORTED
+
+// Kernel 6.6+: new proc_cn_event enum with extended event types
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+#define HAS_PROC_CN_EVENT 1
+typedef enum proc_cn_event proc_event_what_t;
+
+#define COMPAT_PROC_EVENT_EXIT PROC_EVENT_EXIT
+#define COMPAT_PROC_EVENT_NONZERO_EXIT PROC_EVENT_NONZERO_EXIT
+#define COMPAT_PROC_EVENT_COREDUMP PROC_EVENT_COREDUMP
+
+static inline bool is_exit_event_compat(proc_event_what_t what_val) {
+    return (what_val == COMPAT_PROC_EVENT_EXIT || what_val == COMPAT_PROC_EVENT_NONZERO_EXIT ||
+            what_val == COMPAT_PROC_EVENT_COREDUMP);
+}
+
+// Kernel 2.6.15 - 6.5: classic proc_event with basic support
+#else  // LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+#define HAS_PROC_CN_EVENT 0
+typedef decltype(proc_event::what) proc_event_what_t;
+#define COMPAT_PROC_EVENT_EXIT proc_event::PROC_EVENT_EXIT
+
+static inline bool is_exit_event_compat(proc_event_what_t what_val) {
+    return (what_val == COMPAT_PROC_EVENT_EXIT);
+}
+#endif  // LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0)
+
+static inline proc_event_what_t safe_get_what_value(const struct proc_event* ev) {
+    return ev->what;
+}
+
+#else  // PROC_EVENT_SUPPORTED
+// PROC_EVENT not supported on this platform
+#warning "PROC_EVENT not supported on this kernel version (< 2.6.15 or missing connector support)"
+#endif  // PROC_EVENT_SUPPORTED
+
+#endif  // _WIN32
 
 namespace evbs {
 namespace ertps {
@@ -67,7 +128,18 @@ void ProcessExitMonitor::set_exit_callback(std::function<void(int pid, const GUI
 }
 
 bool ProcessExitMonitor::init() {
-#ifndef _WIN32
+#if defined(_WIN32) || !defined(PROC_EVENT_SUPPORTED) || !PROC_EVENT_SUPPORTED
+    logWarning(RTPS_PDP_SERVER, "Process monitoring not supported on this platform");
+    return false;
+#else
+    int kernel_ver = LINUX_VERSION_CODE;
+    int major = (kernel_ver >> 16) & 0xFF;
+    int minor = (kernel_ver >> 8) & 0xFF;
+    int patch = kernel_ver & 0xFF;
+    logInfo(RTPS_PDP_SERVER, "ProcessExitMonitor on kernel "
+                                 << major << "." << minor << "." << patch
+                                 << " (proc_cn_event support: " << (HAS_PROC_CN_EVENT ? "YES" : "NO") << ")");
+
     // Set process priority
     if (setpriority(PRIO_PROCESS, 0, -10) == 0) {
         logInfo(RTPS_PDP_SERVER, "Process priority set to -10 (high priority)");
@@ -140,20 +212,20 @@ bool ProcessExitMonitor::init() {
     // Use aligned_alloc equivalent via aligned vector or raw buffer with proper alignment
     std::vector<uint8_t> buffer(total_space, 0);
 
-    auto *nl_hdr = reinterpret_cast<nlmsghdr*>(buffer.data());
-    nl_hdr->nlmsg_len   = NLMSG_LENGTH(sizeof(cn_msg) + op_size);  // proper length calculation
-    nl_hdr->nlmsg_type  = NLMSG_DONE;
+    auto* nl_hdr = reinterpret_cast<nlmsghdr*>(buffer.data());
+    nl_hdr->nlmsg_len = NLMSG_LENGTH(sizeof(cn_msg) + op_size);  // proper length calculation
+    nl_hdr->nlmsg_type = NLMSG_DONE;
     nl_hdr->nlmsg_flags = 0;
-    nl_hdr->nlmsg_pid   = getpid();
-    nl_hdr->nlmsg_seq   = 0;
+    nl_hdr->nlmsg_pid = getpid();
+    nl_hdr->nlmsg_seq = 0;
 
     // Use NLMSG_DATA macro to get properly aligned cn_msg pointer
-    auto *cn_hdr = reinterpret_cast<cn_msg*>(NLMSG_DATA(nl_hdr));
+    auto* cn_hdr = reinterpret_cast<cn_msg*>(NLMSG_DATA(nl_hdr));
     cn_hdr->id.idx = CN_IDX_PROC;
     cn_hdr->id.val = CN_VAL_PROC;
-    cn_hdr->len    = op_size;
+    cn_hdr->len = op_size;
 
-    auto *op_ptr = reinterpret_cast<enum proc_cn_mcast_op*>(cn_hdr->data);
+    auto* op_ptr = reinterpret_cast<enum proc_cn_mcast_op*>(cn_hdr->data);
     *op_ptr = PROC_CN_MCAST_LISTEN;
 
     ssize_t sent = send(nl_sock_, buffer.data(), nl_hdr->nlmsg_len, 0);
@@ -170,14 +242,14 @@ bool ProcessExitMonitor::init() {
 
     logDebug(RTPS_PDP_SERVER, "ProcessExitMonitor initialized successfully");
     return true;
-#else
-    logWarning(RTPS_PDP_SERVER, "Process monitoring not supported on Windows");
-    return false;
 #endif
 }
 
 void ProcessExitMonitor::start_monitoring() {
-#ifndef _WIN32
+#if defined(_WIN32) || !defined(PROC_EVENT_SUPPORTED) || !PROC_EVENT_SUPPORTED
+    logWarning(RTPS_PDP_SERVER, "Process monitoring not supported on this platform");
+    return;
+#else
     if (running_) {
         logWarning(RTPS_PDP_SERVER, "ProcessExitMonitor is already running");
         return;
@@ -204,13 +276,16 @@ void ProcessExitMonitor::start_monitoring() {
     } else {
         elogWarning(RTPS_PDP_SERVER, "Failed to set thread name: " << ret << " " << thread_name);
     }
-#endif
 
     logDebug(RTPS_PDP_SERVER, "ProcessExitMonitor started");
+#endif
 }
 
 void ProcessExitMonitor::stop() {
-#ifndef _WIN32
+#if defined(_WIN32) || !defined(PROC_EVENT_SUPPORTED) || !PROC_EVENT_SUPPORTED
+    logWarning(RTPS_PDP_SERVER, "Process monitoring not supported on this platform");
+    return;
+#else
     if (!running_) {
         return;
     }
@@ -229,8 +304,6 @@ void ProcessExitMonitor::stop() {
     }
 
     logDebug(RTPS_PDP_SERVER, "ProcessExitMonitor stopped");
-#else
-    logWarning(RTPS_PDP_SERVER, "ProcessExitMonitor not supported on Windows");
 #endif
 }
 
@@ -336,9 +409,13 @@ std::string ProcessExitMonitor::analyze_exit_reason(int exit_code, int exit_sign
 }
 
 void ProcessExitMonitor::run() {
-#ifndef _WIN32
+#if defined(_WIN32) || !defined(PROC_EVENT_SUPPORTED) || !PROC_EVENT_SUPPORTED
+    logWarning(RTPS_PDP_SERVER, "Process monitoring not supported on this platform");
+    return;
+#else
     char buf[262144];
     auto last_report_time = std::chrono::steady_clock::now();
+    int report_dropped_events = 0;
 
     // reset statistics variables
     total_events_ = 0;
@@ -390,7 +467,9 @@ void ProcessExitMonitor::run() {
             }
 
             struct proc_event* ev = (struct proc_event*)cn_hdr->data;
-            if (ev->what == proc_event::PROC_EVENT_EXIT) {
+            proc_event_what_t what_value = safe_get_what_value(ev);
+
+            if (is_exit_event_compat(what_value)) {
                 int pid = ev->event_data.exit.process_pid;
                 int tgid = ev->event_data.exit.process_tgid;
                 int exit_code = ev->event_data.exit.exit_code;
@@ -555,8 +634,6 @@ void ProcessExitMonitor::run() {
             last_report_time = now;
         }
     }
-#else
-    logWarning(RTPS_PDP_SERVER, "Process monitoring not supported on Windows");
 #endif
 }
 
