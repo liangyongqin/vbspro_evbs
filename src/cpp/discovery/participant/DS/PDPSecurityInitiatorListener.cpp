@@ -61,10 +61,10 @@ void PDPSecurityInitiatorListener::process_alive_data(ParticipantProxyData* old_
     if ((old_data == nullptr) ||
         (old_data && old_data->m_startTime != 0 && old_data->m_startTime != new_data.m_startTime)) {
         if (old_data != nullptr) {
-            parent_pdp_->mp_EDP->removeRemoteEndpoints(old_data);
+            parent_pdp_->getEDP()->removeRemoteEndpoints(old_data);
             old_data->updateData(new_data);
             parent_pdp_->update_guid_startTime(new_data.m_guid.guidPrefix, new_data.m_startTime);
-            parent_pdp_->mp_EDP->assignRemoteEndpoints(*old_data, true);
+            parent_pdp_->getEDP()->assignRemoteEndpoints(*old_data, true);
         }
         auto callback_data = new_data;
         reader->getMutex().unlock();
