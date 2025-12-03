@@ -828,6 +828,7 @@ bool MessageReceiver::proc_Submsg_Data(CDRMessage_t* msg, SubmessageHeader_t* sm
                 ch.serializedPayload.data = &msg->buffer[msg->pos];
                 ch.serializedPayload.length = payload_size;
                 ch.serializedPayload.max_size = payload_size;
+#if HAVE_SECURITY
                 CDRMessage_t tmp(0);
                 tmp.wraps = true;
                 tmp.msg_endian = LITTLEEND;
@@ -838,6 +839,7 @@ bool MessageReceiver::proc_Submsg_Data(CDRMessage_t* msg, SubmessageHeader_t* sm
                                                           msg_info.matched_peer_)) {
                     logDebug(RTPS_MSG_IN, "wanted matched src:" << msg_info.matched_peer_);
                 }
+#endif
                 msg->pos = next_pos;
             } else {
                 logWarning(RTPS_MSG_IN, IDSTRING
@@ -862,7 +864,9 @@ bool MessageReceiver::proc_Submsg_Data(CDRMessage_t* msg, SubmessageHeader_t* sm
                 ch.serializedPayload.data = &msg->buffer[msg->pos];
                 ch.serializedPayload.length = payload_size;
                 ch.serializedPayload.max_size = payload_size;
+#if HAVE_SECURITY
                 msg_info.matched_peer_ = static_cast<const GUID_t&>(ch.instanceHandle);
+#endif
             } else {
                 logWarning(RTPS_MSG_IN,
                            IDSTRING "Ignoring Serialized Payload for too large key-only data (" << payload_size << ")");

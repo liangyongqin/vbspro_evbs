@@ -29,7 +29,9 @@
 #include <iostream>
 #include <mutex>
 #include <set>
+#if HAVE_SECURITY
 #include <openssl/rand.h>
+#endif
 
 #include <edds/dds/core/policy/QosPolicies.hpp>
 #include <elog/Log.hpp>

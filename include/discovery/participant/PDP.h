@@ -617,6 +617,7 @@ class PDP {
      */
     void resend_ininitial_announcements();
 
+ public:
     void update_guid_startTime(GuidPrefix_t guidPrefix, Time_t startTime) {
         std::lock_guard<std::recursive_mutex> lock(*startTime_mutex);
         pdata_startTime[guidPrefix] = startTime;
