@@ -232,7 +232,6 @@ bool ProcessExitMonitor::init() {
     if (sent < 0) {
         elogError(RTPS_PDP_SERVER, RetCode_t::RETCODE_BAD_PARAMETER, "monitorPid send error: " << strerror(errno));
         close(nl_sock_);
-        std::vector<uint8_t>().swap(nl_req);
         return false;
     }
 
@@ -415,7 +414,6 @@ void ProcessExitMonitor::run() {
 #else
     char buf[262144];
     auto last_report_time = std::chrono::steady_clock::now();
-    int report_dropped_events = 0;
 
     // reset statistics variables
     total_events_ = 0;
