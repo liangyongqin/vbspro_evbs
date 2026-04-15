@@ -47,12 +47,17 @@ check_cxx_source_compiles(
 
 if(NOT ATOMIC_WITHOUT_LIB) 
     unset(ATOMIC_WITH_LIB)
-    set(CMAKE_REQUIRED_LIBRARIES -latomic)
-    # Test linking with atomic
-    check_cxx_source_compiles(
-        "${ATOMIC_TEST_CODE}"
-        ATOMIC_WITH_LIB
-    )
+    if(CMAKE_SYSTEM_NAME STREQUAL "Android")
+        check_function_exists(__atomic_load_8 ATOMIC_WITH_LIB)
+    else()
+        set(CMAKE_REQUIRED_LIBRARIES -latomic)
+        # Test linking with atomic
+        check_cxx_source_compiles(
+            "${ATOMIC_TEST_CODE}"
+            ATOMIC_WITH_LIB
+        )
+    endif()
+
 endif()
 
 # add interface target associated (cannot be imported to avoid propagation on static libraries)
